@@ -86,7 +86,7 @@ XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
 ## Known limits
 
 - The agent is built for x86-64 Windows. On an ARM64 guest it runs under emulation (that is where the timings in the notes come from). A native ARM64 build has not been made.
-- It runs as a normal user: it cannot see or click a UAC prompt or the lock screen (they live on the secure desktop), and input sent to windows running as administrator may be dropped. Not measured which.
+- The agent runs as a normal user, so it cannot see or click a UAC prompt or the lock screen (they live on the secure desktop), and input it sends to windows running as administrator may be dropped (not measured). The host has a second route that does reach the secure desktop — VMware's `vmcli MKS` captured a UAC prompt and answered it from outside the VM — but it is not wrapped as a tool yet.
 - Only tested at 100% display scale, on one monitor, with one VM.
 - `vmrun` takes passwords as command-line arguments, so they are visible in `ps` on the Mac while a call runs.
 - Not implemented: Linux guests, GPU capture, screen recording, OCR, clipboard, file transfer, autostart verification.
