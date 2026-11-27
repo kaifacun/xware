@@ -83,7 +83,7 @@ Ctrl+A, Delete, 한글·영문·기호 타이핑, 창 제목줄 끌기(52,52 →
 | GPU 캡처(DXGI Desktop Duplication) | 지금은 GDI. 전체 화면 캡처 196~293ms 가 기준선이다 |
 | 화면 녹화 | 없다 |
 | OCR · 클립보드 · 파일 주고받기 · 프로그램을 경로로 띄우기 | 없다 |
-| 상태 앱(Tauri) · 준비 점검판 | TypeScript/Electron 판이 `src/` 에 남아 있다. Tauri 로 옮긴 뒤 `src/`·`package.json`·`node_modules` 를 함께 지운다 |
+| 상태 앱(Tauri) · 준비 점검판 · MCP 등록 안내 | 없다. TypeScript/Electron 첫 판은 걷어냈다(사용자 지시 — node·Electron 을 두지 않는다). 화면 코드·사전·점검 줄의 설계는 커밋 `fe2811b` 의 `src/` 에 있어 Tauri 로 옮길 때 꺼내 쓴다 |
 | 앱 아이콘 | `assets/icons/`(icns·ico·PNG 8종)에 만들어 두었다. 아직 어디에도 걸지 않았다 — 요원 exe 와 Tauri 앱에 건다 |
 | ARM64 네이티브 요원 | 타깃을 더 깔아야 한다. 에뮬레이션 값이 위 표다 |
 | 배율 125%·150% 에서의 좌표 확인 | 100% 에서는 두 좌표 공간이 겹쳐 어긋남이 드러나지 않는다 |
@@ -104,6 +104,7 @@ Claude Code 의 권한 분류기가 「감독 약화」로 **명령째 거절했
 
 ## 시험장
 - 빌드: `cargo build --release -p xware-mcp` · `cargo build --release --target x86_64-pc-windows-gnu -p xware-agent`
-- MCP 를 손으로 부르기: `XWARE_ENV_FILE=<dotenv> XWARE_SESSION=<이름> node scripts/mcp-call.mjs target/release/xware-mcp <도구> '<json>' …`
+- 도구를 손으로 부르기: `XWARE_ENV_FILE=<dotenv> XWARE_SESSION=<이름> target/release/xware-mcp call <도구> '<json>' [--image <파일>]`
+  ⚠️ stdio MCP 통로(`initialize`·`tools/list`·`tools/call`)를 끝에서 끝까지 재던 node 리그는 걷어냈다. 그 통로를 재는 시험이 지금은 없다 — Rust 로 다시 세운다
 - 기록: 맥 `~/Library/Application Support/xware/hub.log`·`journal.ndjson`, 게스트 `C:\xware\agent.log`(친 글·화면은 적지 않는다).
 - prettier 를 돌리지 않는다. 커밋·판본 올림은 사용자 말씀이 있을 때만. `xware/` 는 지금 sidexx 저장소 안에서 `?? xware/` 다.

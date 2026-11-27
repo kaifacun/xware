@@ -67,6 +67,15 @@ cargo build --release --target x86_64-pc-windows-gnu -p xware-agent
 3. **Install the agent** into a running, logged-in Windows guest: call the `agent_install` tool. It copies four files to `C:\xware` and starts the agent, which then calls in to the Mac.
 4. Call `desktop_info`, then `screenshot`, and go.
 
+You can also call any tool by hand, without an agent:
+
+```sh
+xware-mcp call host_status
+xware-mcp call agent_install
+xware-mcp call screenshot '{"region":{"x":0,"y":0,"w":800,"h":400}}' --image shot.jpg
+XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
+```
+
 ## Security model
 
 - The guest agent opens no port. It connects out to the hub and both sides prove they hold a per-VM token (HMAC challenge–response) before anything else is exchanged; the token itself is never sent.
@@ -81,7 +90,7 @@ cargo build --release --target x86_64-pc-windows-gnu -p xware-agent
 - Only tested at 100% display scale, on one monitor, with one VM.
 - `vmrun` takes passwords as command-line arguments, so they are visible in `ps` on the Mac while a call runs.
 - Not implemented: Linux guests, GPU capture, screen recording, OCR, clipboard, file transfer, autostart verification.
-- A status app exists as an Electron prototype under `src/`; it is being replaced by a Rust (Tauri) app and will be removed.
+- There is no status/installer app yet. An Electron prototype existed in the first commit and was removed; a Rust (Tauri) app is planned.
 
 ## License
 

@@ -70,6 +70,47 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("hub") {
         xware_host::hub::serve();
     }
+    //#region `xware-mcp call <도구> ['<json 인자>'] [--image <파일>]` — 에이전트 없이 도구 하나를 손으로 부른다
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(|s| s.as_str()) == Some("call") {
+        let Some(name) = argv.get(2) else {
+            eprintln!("usage: xware-mcp call <tool> ['<json args>'] [--image <file>]\ntools: {}", tools::names().join(" "));
+            std::process::exit(2);
+        };
+        if !tools::exists(name) {
+            eprintln!("unknown tool {name:?}. tools: {}", tools::names().join(" "));
+            std::process::exit(2);
+        }
+        let args = match argv.get(3).filter(|a| !a.starts_with("--")).map(|a| serde_json::from_str::<Value>(a)) {
+            Some(Ok(v)) => v,
+            Some(Err(e)) => {
+                eprintln!("the arguments are not JSON: {e}");
+                std::process::exit(2);
+            }
+            None => json!({}),
+        };
+        let image_out = argv.iter().position(|a| a == "--image").and_then(|i| argv.get(i + 1));
+        let mut server = Server { session: session_name(), hub: None };
+        let started = std::time::Instant::now();
+        match tools::call(&mut server, name, args) {
+            Ok(out) => {
+                println!("{}", out.result);
+                if let (Some((_, data)), Some(path)) = (&out.image, image_out) {
+                    match tools::unbase64(data).and_then(|b| std::fs::write(path, b).ok()) {
+                        Some(()) => eprintln!("image written to {path}"),
+                        None => eprintln!("could not write the image to {path}"),
+                    }
+                }
+                eprintln!("{} ms", started.elapsed().as_millis());
+            }
+            Err(Fail { code, message }) => {
+                println!("{}", json!({ "error": code, "message": message }));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    //#endregion
     let mut server = Server { session: session_name(), hub: None };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
