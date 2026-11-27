@@ -185,8 +185,8 @@ function renderDoctor() {
     if (c.status !== 'skipped' && c.status !== 'ok' && c.found) body.append(el('details', {}, el('summary', {}, '세부 정보'), el('div', { class: 'mono', style: 'margin-top:6px' }, c.found, c.fix && !meta.steps ? ' ' + (c.fix.steps || []).join(' ') : '')));
     let side = el('span');
     if (c.status === 'fail' && auto) side = el('button', { class: 'btn primary small', onclick: (e) => runFix(e.currentTarget) }, '자동 해결');
-    else if (c.status !== 'ok' && meta.go) side = el('button', { class: 'btn small', onclick: () => go(meta.go) }, meta.goLabel);
-    else if (c.status !== 'ok' && meta.action) side = el('button', { class: 'btn small', onclick: (e) => vmAction(meta.action, e.currentTarget) }, meta.actionLabel);
+    else if ((c.status === 'fail' || c.status === 'warn') && meta.go) side = el('button', { class: 'btn small', onclick: () => go(meta.go) }, meta.goLabel);
+    else if ((c.status === 'fail' || c.status === 'warn') && meta.action) side = el('button', { class: 'btn small', onclick: (e) => vmAction(meta.action, e.currentTarget) }, meta.actionLabel);
     return el('div', { class: `check ${c.status}` }, el('div', { class: 'ico', html: ICON[c.status] || ICON.skipped }), body, side);
   }));
   $('doctorFix').disabled = !(d.checks || []).some((c) => c.status === 'fail' && c.fix && c.fix.by === 'doctor');

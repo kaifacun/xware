@@ -513,7 +513,12 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
     const REST: &[(&str, &str)] = &[("vm", "Virtual machine"), ("credentials", "Credentials"), ("power", "VM running"), ("tools", "VMware Tools in the guest"), ("signin", "Signed in to the guest desktop"), ("agent", "Guest agent connected")];
 
     //#region 1. VMware Fusion
-    let installed = std::path::Path::new(fusion::FUSION_APP).exists() && std::path::Path::new(fusion::VMRUN).exists();
+    // 시험 이음새: `XWARE_TEST_FUSION_APP` 이 있으면 그 경로로 「설치되었는가」를 잰다(Fusion 을 지우지 않고 미설치 화면을 보려는 것).
+    // `XWARE_TEST_TOOLS_STATE` 는 VMware Tools 상태를 대신한다. 둘 다 doctor 의 판정에만 닿고 다른 도구는 건드리지 않는다
+    let installed = match std::env::var("XWARE_TEST_FUSION_APP") {
+        Ok(p) => std::path::Path::new(&p).exists(),
+        Err(_) => std::path::Path::new(fusion::FUSION_APP).exists() && std::path::Path::new(fusion::VMRUN).exists(),
+    };
     if !installed {
         out.push(with_fix(check("fusion", "VMware Fusion", "fail", "Not installed: /Applications/VMware Fusion.app is missing."), "user", &[
             "1. Install VMware Fusion (free for personal use): download it from https://www.vmware.com/products/desktop-hypervisor/workstation-and-fusion (the download needs a free Broadcom account; there is no Homebrew cask for it).".into(),
@@ -612,7 +617,8 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
     //#endregion
 
     //#region 5. VMware Tools
-    let tools = fusion::vmrun(&["checkToolsState", &vm.vmx], false, Duration::from_secs(30)).map(|c| c.stdout.trim().to_string()).unwrap_or_else(|e| e.message);
+    let tools = std::env::var("XWARE_TEST_TOOLS_STATE").unwrap_or_else(|_| fusion::vmrun(&["checkToolsState", &vm.vmx], false, Duration::from_secs(30)).map(|c| c.stdout.trim().to_string()).unwrap_or_else(|e| e.message));
+    let tools_forced = std::env::var("XWARE_TEST_TOOLS_STATE").is_ok();
     // 허브가 방금 떴으면 도는 에이전트가 아직 다시 걸지 않았을 수 있다(5초 안에 건다) — 섣불리 「끊겼다」고 하지 않는다
     let mut connected = agent_here(server, &vm.vmx);
     for _ in 0..14 {
@@ -622,7 +628,7 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
         std::thread::sleep(Duration::from_millis(500));
         connected = agent_here(server, &vm.vmx);
     }
-    if tools != "running" && !connected {
+    if tools != "running" && (!connected || tools_forced) {
         out.push(with_fix(check("tools", "VMware Tools in the guest", "fail", format!("State: {tools}. Installing the agent and signing in need VMware Tools.")), "user", &[
             "If Windows is still booting, wait a minute and call doctor again.".into(),
             "Otherwise install VMware Tools: in VMware Fusion choose Virtual Machine > Install VMware Tools, run setup inside Windows, restart the guest.".into(),
