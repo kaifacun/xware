@@ -10,6 +10,8 @@ X Ware is an [MCP](https://modelcontextprotocol.io) server for macOS + VMware Fu
 
 ## How it fits together
 
+A one-page illustrated version (Korean): [`docs/architecture.html`](docs/architecture.html).
+
 ```
  macOS host                                              VMware guest (Windows)
 ┌──────────────────────────────────────────────┐        ┌──────────────────────────────┐

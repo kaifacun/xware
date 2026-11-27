@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X Ware 구성도</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1b1f26; --muted:#5f6b7a; --line:#dfe3e9; --blue:#1f6feb; --red:#e5484d; --host:#eef4ff; --guest:#fff1f1; --ok:#1a7f37; --warn:#b35900; --code:#f0f2f5; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14161a; --card:#1d2026; --text:#e7e9ee; --muted:#9aa4b2; --line:#2e333c; --blue:#6aa5ff; --red:#ff7b80; --host:#18212f; --guest:#2a1b1d; --ok:#56d364; --warn:#f0a35e; --code:#262a31; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.6 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif; }
+  main { max-width:1080px; margin:0 auto; padding:28px 16px 64px; }
+  h1 { font-size:26px; margin:0 0 4px; } h2 { font-size:19px; margin:40px 0 12px; } h3 { font-size:15px; margin:0 0 6px; }
+  p { margin:0 0 10px; } .lead { color:var(--muted); margin-bottom:20px; }
+  code { background:var(--code); padding:1px 6px; border-radius:4px; font:13px ui-monospace,Menlo,monospace; }
+  .stage { display:grid; grid-template-columns:1fr 92px 1fr; gap:0; align-items:stretch; }
+  .side { border:1px solid var(--line); border-radius:12px; padding:14px; }
+  .host { background:var(--host); } .guest { background:var(--guest); }
+  .side > .cap { font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin-bottom:10px; font-weight:600; }
+  .box { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:10px; }
+  .box:last-child { margin-bottom:0; }
+  .box .name { font-weight:700; } .box .what { color:var(--muted); font-size:13.5px; }
+  .box.blue { border-left:4px solid var(--blue); } .box.red { border-left:4px solid var(--red); }
+  .down { text-align:center; color:var(--muted); font-size:12.5px; margin:-4px 0 6px; }
+  .wire { display:flex; flex-direction:column; justify-content:center; gap:26px; text-align:center; font-size:12px; color:var(--muted); padding:0 4px; }
+  .wire b { display:block; color:var(--text); font-size:12.5px; }
+  .arrow { font-size:22px; line-height:1; }
+  .arrow.l { color:var(--red); } .arrow.r { color:var(--blue); }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; font-size:14px; }
+  th,td { text-align:left; padding:9px 12px; border-top:1px solid var(--line); vertical-align:top; }
+  tr:first-child th { border-top:0; background:var(--code); font-size:12.5px; color:var(--muted); }
+  .steps { counter-reset:s; display:grid; gap:8px; }
+  .step { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px 10px 46px; position:relative; }
+  .step::before { counter-increment:s; content:counter(s); position:absolute; left:12px; top:10px; width:24px; height:24px; border-radius:50%; background:var(--blue); color:#fff; font-weight:700; font-size:13px; display:grid; place-items:center; }
+  .step .ms { color:var(--muted); font-size:12.5px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .note { border-left:4px solid var(--warn); background:var(--card); border-radius:6px; padding:10px 12px; font-size:14px; }
+  .ok { color:var(--ok); font-weight:600; } .no { color:var(--warn); font-weight:600; }
+  .logo { display:flex; align-items:center; gap:12px; margin-bottom:6px; } .logo img { width:44px; height:44px; }
+  @media (max-width:760px) { .stage { grid-template-columns:1fr; } .wire { flex-direction:row; padding:12px 0; gap:14px; } .grid2 { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="logo"><img src="../assets/icons/icon-128.png" alt=""><h1>X Ware 구성도</h1></div>
+  <p class="lead">AI 에이전트가 VMware 안의 윈도우를 사람처럼 쓰게 하는 길 — 무엇이 어디서 돌고, 명령이 어떻게 흐르는가. (2026-11-27 기준, 실제로 재어 본 것만 적었다)</p>
+
+  <h2>1. 한눈에 — 누가 어디에 있는가</h2>
+  <div class="stage">
+    <div class="side host">
+      <div class="cap">맥 (호스트)</div>
+      <div class="box"><div class="name">AI 에이전트</div><div class="what">Claude Code 같은 것. 화면을 보고 판단하고, 도구를 부른다.</div></div>
+      <div class="down">▼ MCP (stdio) — 도구 호출</div>
+      <div class="box blue"><div class="name">xware-mcp</div><div class="what">도구 28개의 목록과 설명을 내어 주고, 호출을 알맞은 곳으로 넘긴다. Rust 실행 파일 하나. 에이전트 세션마다 하나씩 뜬다.</div></div>
+      <div class="down">▼ 유닉스 소켓 (본인만 접근)</div>
+      <div class="box blue"><div class="name">허브</div><div class="what">맥에서 오래 사는 단 하나의 프로세스. 여러 세션·여러 VM 이 여기서 만난다. 필요할 때 저절로 뜬다.</div></div>
+      <div class="box"><div class="name">vmrun · vmcli <span style="font-weight:400;color:var(--muted)">(VMware 제공)</span></div><div class="what">VM 켜기·끄기·스냅샷·요원 심기. 느리다(호출당 0.2~17초). <code>vmcli</code> 는 VM 바깥에서 화면을 찍고 글쇠를 넣는다.</div></div>
+    </div>
+    <div class="wire">
+      <div><span class="arrow l">◀</span><b>요원이 맥으로 건다</b>TCP 47810<br>서로 토큰 증명</div>
+      <div><span class="arrow r">▶</span><b>vmrun</b>생사·심기<br>(드물게)</div>
+    </div>
+    <div class="side guest">
+      <div class="cap">VMware 게스트 (윈도우)</div>
+      <div class="box red"><div class="name">xware-agent.exe <span style="font-weight:400;color:var(--muted)">— 「요원」</span></div><div class="what">윈도우 안에 심긴 작은 프로그램. 맥의 명령을 받아 <b>실제 마우스·키보드 입력</b>으로 바꾸고, 화면을 찍고, 무엇이 어디 있는지 읽는다.</div></div>
+      <div class="down">▼ 윈도우가 보기엔 사람의 입력과 같다</div>
+      <div class="box"><div class="name">바탕화면과 프로그램들</div><div class="what">탐색기 · 설정 · 메모장 · 크롬 · 설치 프로그램 · 게임 …</div></div>
+    </div>
+  </div>
+
+  <h2>2. 클릭 한 번이 지나가는 길</h2>
+  <div class="steps">
+    <div class="step">에이전트가 <code>scene</code> 을 부른다 → 요원이 앞 창의 누를 수 있는 것들에 <b>번호와 정확한 좌표</b>를 붙여 돌려준다. <span class="ms">0.2~0.4초</span></div>
+    <div class="step">에이전트가 「7번을 눌러라」(<code>click target 7</code>) 를 보낸다. 좌표를 어림하지 않는다.</div>
+    <div class="step"><code>xware-mcp</code> → 허브 → 요원으로 명령이 간다. <span class="ms">수 ms</span></div>
+    <div class="step">요원이 마우스를 그 자리로 옮겨 누른다. 그리고 <b>화면이 멎을 때까지 지켜본다.</b> <span class="ms">보통 0.15~0.6초</span></div>
+    <div class="step">요원이 결과를 싣고 돌아온다 — 무엇이 바뀌었는지, 무슨 창이 떴는지, 지금 무엇이 앞에 있는지. 청하면 바뀐 곳의 그림 조각과 <b>다음 번호 목록</b>까지.</div>
+    <div class="step">에이전트는 그 한 응답으로 다음 걸음을 정한다. 따로 스크린샷을 찍거나 「3초 기다리기」를 넣지 않는다.</div>
+  </div>
+
+  <h2>3. 눈은 둘, 손은 둘</h2>
+  <div class="grid2">
+    <div class="box"><h3>요원의 눈과 손 <span class="ok">— 빠르다</span></h3><p class="what">화면 캡처는 GPU 길(DXGI)로 전체 화면 24~66ms. 마우스·키보드 전부. 누를 수 있는 것의 이름과 자리를 읽는다(UI Automation).</p><p class="what">못 하는 곳: UAC 승인 창과 잠금 화면(윈도우가 따로 떼어 둔 보안 화면).</p></div>
+    <div class="box"><h3>VM 바깥의 눈과 손 <span class="no">— 느리지만 어디든 닿는다</span></h3><p class="what"><code>vmcli</code> 가 VM 바깥에서 화면을 찍고(0.9초) 글쇠를 넣는다. UAC 승인 창이 그대로 찍히고, 거기에 넣은 <code>y</code> 가 [Yes] 를 눌렀다.</p><p class="what">아직 도구로 싸지 않았다. 마우스는 이 길에 없다.</p></div>
+  </div>
+
+  <h2>4. 왜 요원이 맥으로 「거는」가</h2>
+  <table>
+    <tr><th>방향</th><th>재어 본 결과</th></tr>
+    <tr><td>맥 → 윈도우<br><span style="color:var(--muted)">(처음 지은 모양)</span></td><td><span class="no">두 번 막혔다.</span> ① 윈도우 방화벽이 승인 창을 띄웠고, 그 창을 누르라는 명령이 바로 그 창에 막혔다. ② 맥이 Apple 것이 아닌 프로그램의 내부망 접속을 거절했다.</td></tr>
+    <tr><td>윈도우 → 맥<br><span style="color:var(--muted)">(지금 모양)</span></td><td><span class="ok">아무 승인 없이 통했다.</span> 윈도우는 포트를 열지 않고 방화벽을 건드리지 않는다. 양쪽이 토큰을 쥐었음을 서로 증명한 뒤에만 일한다.</td></tr>
+  </table>
+
+  <h2>5. 여럿이 붙을 때</h2>
+  <div class="grid2">
+    <div class="box"><h3>세션 여럿 · VM 하나</h3><p class="what">마우스와 키보드는 하나뿐이다. 손짓을 보낸 세션이 「운전대」를 쥐고, 다른 세션의 손짓은 <b>누가 몰고 있는지 이름과 함께</b> 거절된다. 20초 가만히 있으면 저절로 놓는다. 화면 보기는 누구나 언제든 된다.</p><p class="what"><span class="ok">재었다</span> — 한 세션이 끌기 중일 때 다른 세션의 클릭은 거절되고 스크린샷은 25ms 에 왔다.</p></div>
+    <div class="box"><h3>VM 여럿 (윈도우 + 우분투 …)</h3><p class="what">모든 도구가 <code>vm</code> 을 받는다. VM 마다 제 요원·제 토큰을 갖고, 요원들은 같은 허브로 건다.</p><p class="what">우분투는 요원의 「OS 별 손」 하나만 새로 지으면 된다 — 규약과 맥 쪽은 그대로다. <span class="no">구조만 있고 지어 보지 않았다.</span></p></div>
+  </div>
+
+  <h2>6. 지금 되는 것과 안 되는 것</h2>
+  <table>
+    <tr><th>되는 것 (실제로 돌려 보았다)</th><th>아직 없는 것</th></tr>
+    <tr><td>화면 보기 · 번호로 누르기 · 좌표로 누르기 · 오른쪽 클릭 · 끌기 · 휠 · 한글/영문 타이핑 · 단축키 · 창 배치 · 요원 안에서 기다리기<br><br>메모장으로 글 써서 저장(6호출 9.3초) · 창 셋 타일 배치(6호출 3.1초) · 탐색기에서 파일 찾아 지우기 · 설정 값 읽기 · <b>크롬 내려받아 설치</b></td><td>상태 앱(설치 안내·준비 점검판) · 글자 읽기(OCR) · 화면 녹화 · 클립보드 · 파일 주고받기 · UAC/잠금 화면용 도구 · 우분투 · ARM64 네이티브 요원 · 재부팅 뒤 자동 복귀<br><br>관리자 권한으로 도는 창을 몰 수 있는지는 재지 못했다.</td></tr>
+  </table>
+
+  <h2>7. 알아 둘 것</h2>
+  <div class="note">「화면이 멎었다」는 「프로그램이 일을 마쳤다」가 아니다. 저장 창처럼 조금 늦게 뜨는 것이 있다 — 그래서 에이전트는 「이 창이 뜰 때까지」를 손짓과 함께 말한다(<code>until</code>).<br>번호 목록은 프로그램이 스스로 드러낸 것만 담는다. 게임처럼 화면을 직접 그리는 프로그램은 비어 나오고, 그때는 그림과 좌표로 간다 — 그 길은 언제나 열려 있다.</div>
+</main>
+</body>
+</html>
