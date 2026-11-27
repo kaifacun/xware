@@ -1,0 +1,11 @@
+[package]
+name = "xware-mcp"
+description = "에이전트가 stdio 로 띄우는 MCP 서버 (실행 파일 하나)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+xware-proto = { path = "../proto" }
+xware-host = { path = "../host" }
+serde_json = "1"

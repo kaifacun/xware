@@ -1,0 +1,27 @@
+[package]
+name = "xware-agent"
+description = "게스트 안에서 도는 요원 — 화면·마우스·키보드·접근성 나무"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+xware-proto = { path = "../proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+jpeg-encoder = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Accessibility",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,119 @@
+//! 에이전트(Claude Code·Codex 등)가 stdio 로 띄우는 MCP 서버. 실행 파일 하나다 — node 가 필요 없다.
+//!
+//! 두 갈래로 일을 넘긴다:
+//!   · 손짓과 눈(클릭·타이핑·화면·관찰) → 게스트 요원 (TCP, 빠르다)
+//!   · 생사(켜기·끄기·스냅샷)        → vmrun (느리다)
+//! 도구는 전부 `vm` 을 받는다 — VM 이 여럿이면 어느 것인지 말해야 하고, 하나뿐이면 비워도 된다.
+mod tools;
+
+use std::io::{BufRead, Write};
+
+use serde_json::{json, Value};
+use xware_host::agent::Hub;
+use xware_host::{fusion, Fail, Res};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub struct Server {
+    /// 이 세션의 이름. 요원이 "누가 몰고 있는지" 를 이 이름으로 말한다
+    pub session: String,
+    /// 허브로 가는 연결 하나 — 어느 VM 의 요원이든 이 줄로 간다
+    hub: Option<Hub>,
+}
+
+impl Server {
+    pub fn hub(&mut self) -> Res<&mut Hub> {
+        if self.hub.is_none() {
+            self.hub = Some(Hub::connect()?);
+        }
+        Ok(self.hub.as_mut().unwrap())
+    }
+
+    /// 그 VM 의 요원을 부른다. ★ 허브와의 줄이 죽었으면 버리고 **이 일은 되풀이하지 않는다** —
+    /// 들어갔는지 모르는 손짓을 스스로 다시 보내지 않는다. 다음 호출이 새로 붙는다
+    pub fn agent_call(&mut self, vmx: &str, op: &str, args: Value) -> Res<Value> {
+        let session = self.session.clone();
+        let r = self.hub()?.call(vmx, &session, op, args);
+        if matches!(&r, Err(e) if e.code == "hub_connection_lost") {
+            self.hub = None;
+        }
+        r
+    }
+}
+
+pub fn resolve(args: &Value) -> Res<fusion::Vm> {
+    fusion::resolve_vm(args.get("vm").and_then(|v| v.as_str()))
+}
+
+fn session_name() -> String {
+    std::env::var("XWARE_SESSION").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        let cwd = std::env::current_dir().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_else(|| "session".into());
+        format!("{cwd}-{}", std::process::id())
+    })
+}
+
+fn tool_result(outcome: Res<tools::Output>) -> Value {
+    match outcome {
+        Ok(out) => {
+            let mut content = vec![json!({ "type": "text", "text": out.result.to_string() })];
+            if let Some((mime, data)) = out.image {
+                content.push(json!({ "type": "image", "data": data, "mimeType": mime }));
+            }
+            json!({ "content": content })
+        }
+        Err(Fail { code, message }) => json!({ "isError": true, "content": [{ "type": "text", "text": json!({ "error": code, "message": message }).to_string() }] }),
+    }
+}
+
+fn main() {
+    // `xware-mcp hub` — 허브로 산다(세션들이 스스로 띄운다. 사람이 칠 일은 없다)
+    if std::env::args().nth(1).as_deref() == Some("hub") {
+        xware_host::hub::serve();
+    }
+    let mut server = Server { session: session_name(), hub: None };
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            let _ = writeln!(stdout, "{}", json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } }));
+            let _ = stdout.flush();
+            continue;
+        };
+        let id = message.get("id").cloned();
+        let method = message.get("method").and_then(|m| m.as_str()).unwrap_or("");
+        let params = message.get("params").cloned().unwrap_or(json!({}));
+        let reply: Option<Result<Value, (i64, String)>> = match method {
+            "initialize" => Some(Ok(json!({
+                // 클라이언트가 말한 판을 그대로 받는다(우리가 쓰는 것은 도구뿐이라 판마다 같다)
+                "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "xware", "version": VERSION },
+                "instructions": tools::INSTRUCTIONS,
+            }))),
+            "ping" => Some(Ok(json!({}))),
+            "tools/list" => Some(Ok(json!({ "tools": tools::list() }))),
+            "tools/call" => {
+                let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                Some(if tools::exists(&name) { Ok(tool_result(tools::call(&mut server, &name, args))) } else { Err((-32602, format!("Unknown tool: {name}"))) })
+            }
+            // 알림에는 답하지 않는다
+            m if m.starts_with("notifications/") => None,
+            _ if id.is_none() => None,
+            other => Some(Err((-32601, format!("Method not found: {other}")))),
+        };
+        if let (Some(id), Some(reply)) = (id, reply) {
+            let out = match reply {
+                Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
+            };
+            if writeln!(stdout, "{out}").and_then(|_| stdout.flush()).is_err() {
+                break;
+            }
+        }
+    }
+}

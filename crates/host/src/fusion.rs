@@ -1,0 +1,229 @@
+//! VMware Fusion 과 vmrun — **생사(켜기·끄기·스냅샷·되돌리기)와 요원 심기에만** 쓴다.
+//! 손짓은 이 길로 가지 않는다: 실측(2026-11-27) `runProgramInGuest` 17초, `getGuestIPAddress` 17초,
+//! `captureScreen` 첫 호출 7.5초·그 뒤 0.9초, `listSnapshots` 0.2초.
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::{creds, Fail, Res};
+
+pub const FUSION_APP: &str = "/Applications/VMware Fusion.app";
+pub const VMRUN: &str = "/Applications/VMware Fusion.app/Contents/Public/vmrun";
+
+//#region 설치와 VM 목록
+#[derive(Debug, Clone)]
+pub struct Vm {
+    pub vmx: String,
+    pub display_name: String,
+    /// vmx 파일이 지금 그 자리에 있는가 (외장 디스크가 빠지면 false)
+    pub present: bool,
+}
+
+pub fn fusion_version() -> Option<String> {
+    let out = Command::new("/usr/libexec/PlistBuddy").args(["-c", "Print :CFBundleShortVersionString", &format!("{FUSION_APP}/Contents/Info.plist")]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|v| !v.is_empty())
+}
+
+pub fn vmrun_version() -> Option<String> {
+    // 인자 없이 부르면 사용법과 함께 판본을 찍는다 — 종료 코드는 보지 않는다
+    let out = Command::new(VMRUN).output().ok()?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    text.lines().find_map(|l| l.trim().strip_prefix("vmrun version ").map(|v| v.trim().to_string()))
+}
+
+pub fn parse_inventory(text: &str) -> Vec<(String, String)> {
+    let mut items: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let Some((item, field)) = key.trim().split_once('.') else { continue };
+        if !item.starts_with("vmlist") {
+            continue;
+        }
+        let value = value.trim().trim_matches('"').to_string();
+        let slot = match items.iter().position(|i| i.0 == item) {
+            Some(i) => i,
+            None => {
+                items.push((item.to_string(), None, None));
+                items.len() - 1
+            }
+        };
+        match field {
+            "config" => items[slot].1 = Some(value),
+            "DisplayName" => items[slot].2 = Some(value),
+            _ => {}
+        }
+    }
+    // 폴더 항목은 config 가 빈 글자다 — VM 만 남긴다
+    items.into_iter().filter_map(|(_, vmx, name)| vmx.filter(|v| !v.is_empty()).map(|v| { let n = name.unwrap_or_else(|| stem(&v)); (v, n) })).collect()
+}
+
+fn stem(vmx: &str) -> String {
+    Path::new(vmx).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| vmx.to_string())
+}
+
+pub fn inventory() -> Vec<Vm> {
+    let path = format!("{}/Library/Application Support/VMware Fusion/vmInventory", std::env::var("HOME").unwrap_or_default());
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    parse_inventory(&text).into_iter().map(|(vmx, display_name)| Vm { present: Path::new(&vmx).exists(), vmx, display_name }).collect()
+}
+
+/// `vm` 은 vmx 경로이거나 보관함의 표시 이름이다. 비우면 보관함에 하나뿐일 때 그것을 쓴다
+pub fn resolve_vm(vm: Option<&str>) -> Res<Vm> {
+    let all = inventory();
+    let names = || all.iter().map(|v| format!("{:?}", v.display_name)).collect::<Vec<_>>().join(", ");
+    let missing = |v: &Vm| Fail::new("vm_not_found", format!("There is no file at {}. If it lives on an external disk, check that the disk is mounted.", v.vmx));
+    match vm.filter(|v| !v.is_empty()) {
+        None => match all.len() {
+            1 if all[0].present => Ok(all[0].clone()),
+            1 => Err(missing(&all[0])),
+            0 => Err(Fail::new("vm_not_found", "The Fusion library has no virtual machine. Pass vm as the full path of a .vmx file.")),
+            n => Err(Fail::new("vm_ambiguous", format!("The Fusion library has {n} virtual machines, so say which one: pass vm as one of {}.", names()))),
+        },
+        Some(v) if v.ends_with(".vmx") => {
+            let found = Vm { vmx: v.to_string(), display_name: all.iter().find(|x| x.vmx == v).map(|x| x.display_name.clone()).unwrap_or_else(|| stem(v)), present: Path::new(v).exists() };
+            if found.present { Ok(found) } else { Err(missing(&found)) }
+        }
+        Some(v) => {
+            let named: Vec<&Vm> = all.iter().filter(|x| x.display_name == v).collect();
+            match named.len() {
+                1 if named[0].present => Ok(named[0].clone()),
+                1 => Err(missing(named[0])),
+                0 => Err(Fail::new("vm_not_found", format!("No virtual machine named {v:?} in the Fusion library. Known: {}.", if all.is_empty() { "none".into() } else { names() }))),
+                n => Err(Fail::new("vm_ambiguous", format!("{n} virtual machines are named {v:?}; pass the .vmx path instead."))),
+            }
+        }
+    }
+}
+//#endregion
+
+//#region vmx 읽기
+pub fn vmx_value(vmx: &str, key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(vmx).ok()?;
+    text.lines().find_map(|l| {
+        let (k, v) = l.split_once('=')?;
+        (k.trim() == key).then(|| v.trim().trim_matches('"').to_string())
+    })
+}
+
+pub fn is_encrypted(vmx: &str) -> bool {
+    vmx_value(vmx, "encryption.keySafe").is_some()
+}
+
+/// 멎어 있는 VM 이 일시중단인지 꺼짐인지 — vmrun 은 가르지 않지만 vmx 가 안다(실측):
+/// 일시중단이면 `checkpoint.vmState` 가 `.vmss` 파일 이름을 든다. ⚠️ 꺼진 VM 의 그 줄은 직접 보지 못했다
+pub fn is_suspended(vmx: &str) -> bool {
+    match vmx_value(vmx, "checkpoint.vmState") {
+        Some(state) if !state.is_empty() => Path::new(vmx).parent().map(|d| d.join(state).exists()).unwrap_or(false),
+        _ => false,
+    }
+}
+//#endregion
+
+//#region 부르기
+/// vmrun 이 낸 글을 이름으로 옮긴다. ★ **실제로 본 글만** 이름을 얻는다 — 틀린 암호·없는 스냅샷이
+/// 무슨 글을 내는지는 재지 않았으므로 `vmrun_failed` 로 두고 vmrun 의 글자를 그대로 싣는다
+pub fn classify(text: &str) -> &'static str {
+    let t = text.to_lowercase();
+    if t.contains("not powered on") {
+        "vm_not_running"
+    } else if t.contains("tools are not running") {
+        "tools_not_running"
+    } else if t.contains("invalid user name or password") {
+        "guest_auth_failed"
+    } else if t.contains("cannot open vm") {
+        "vm_not_found"
+    } else {
+        "vmrun_failed"
+    }
+}
+
+pub struct Call {
+    pub stdout: String,
+    pub elapsed_ms: u64,
+}
+
+/// `guest` 면 게스트 계정을 함께 넘긴다(게스트 안의 일). vmx 는 args 안에 있다
+pub fn vmrun(args: &[&str], guest: bool, timeout: Duration) -> Res<Call> {
+    let c = creds::read();
+    let mut cmd = Command::new(VMRUN);
+    cmd.args(["-T", "fusion"]);
+    match &c.encryption_pass {
+        Some(p) => {
+            cmd.args(["-vp", p]);
+        }
+        // ★ 실측: 암호화된 VM 에 `-vp` 없이 물으면 vmrun 이 **답 없이 멎는다**(30초 시한까지). 묻기 전에 말한다
+        None if args.iter().any(|a| a.ends_with(".vmx") && is_encrypted(a)) => {
+            return Err(Fail::new("vm_password_missing", "This virtual machine is encrypted and no encryption password is configured. Set it in the X Ware app, or as XWARE_VM_ENCRYPTION_PASS."));
+        }
+        None => {}
+    }
+    if guest {
+        match (&c.guest_user, &c.guest_pass) {
+            (Some(u), Some(p)) => {
+                cmd.args(["-gu", u, "-gp", p]);
+            }
+            _ => return Err(Fail::new("guest_credentials_missing", "No guest user name and password are configured. Set them in the X Ware app, or as XWARE_VM_USER and XWARE_VM_PASS.")),
+        }
+    }
+    let started = Instant::now();
+    let mut child = cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| Fail::new("fusion_not_installed", format!("vmrun could not be started ({e}) at {VMRUN}. Install VMware Fusion.")))?;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if started.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Fail::new("vmrun_timeout", format!("vmrun {} did not finish within {} s. Whether it took effect is unknown: read vm_state before repeating it.", args[0], timeout.as_secs())));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(e) => return Err(Fail::new("vmrun_failed", e.to_string())),
+        }
+    };
+    let (mut out, mut errs) = (String::new(), String::new());
+    if let Some(mut s) = child.stdout.take() {
+        let _ = s.read_to_string(&mut out);
+    }
+    if let Some(mut s) = child.stderr.take() {
+        let _ = s.read_to_string(&mut errs);
+    }
+    let text = creds::scrub(format!("{out}{errs}").trim(), &c);
+    // vmrun 은 실패를 stdout 의 "Error: …" 로 말한다
+    if !status.success() || text.lines().any(|l| l.starts_with("Error:")) {
+        let message = text.trim_start_matches("Error:").trim().to_string();
+        return Err(Fail::new(classify(&text), if message.is_empty() { format!("vmrun exited with {status}") } else { message }));
+    }
+    Ok(Call { stdout: creds::scrub(&out, &c), elapsed_ms: started.elapsed().as_millis() as u64 })
+}
+
+pub fn running() -> Res<Vec<String>> {
+    Ok(vmrun(&["list"], false, Duration::from_secs(20))?.stdout.lines().map(|l| l.trim().to_string()).filter(|l| l.ends_with(".vmx")).collect())
+}
+
+pub fn is_running(vmx: &str) -> Res<bool> {
+    Ok(running()?.iter().any(|v| v == vmx))
+}
+
+pub fn snapshots(vmx: &str) -> Res<Vec<String>> {
+    Ok(vmrun(&["listSnapshots", vmx], false, Duration::from_secs(30))?.stdout.lines().filter(|l| !l.is_empty() && !l.starts_with("Total snapshots:")).map(|l| l.to_string()).collect())
+}
+//#endregion
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inventory_keeps_only_vms() {
+        let text = "vmlist1.config = \"/V/Win 11.vmwarevm/Win 11.vmx\"\nvmlist1.DisplayName = \"Win 11\"\nvmlist2.config = \"\"\nvmlist2.DisplayName = \"Folder\"\nindex.count = \"0\"\n";
+        assert_eq!(parse_inventory(text), vec![("/V/Win 11.vmwarevm/Win 11.vmx".to_string(), "Win 11".to_string())]);
+    }
+
+    #[test]
+    fn only_seen_errors_get_a_name() {
+        assert_eq!(classify("Error: The virtual machine is not powered on: /V/a.vmx"), "vm_not_running");
+        assert_eq!(classify("Error: VMware Tools are not running in the guest"), "tools_not_running");
+        assert_eq!(classify("Error: Cannot open VM: /nope/x.vmx, The virtual machine cannot be found"), "vm_not_found");
+        assert_eq!(classify("Error: something about a password we never saw"), "vmrun_failed");
+    }
+}

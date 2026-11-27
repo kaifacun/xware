@@ -1,0 +1,16 @@
+# 빌드 산출물
+target/
+node_modules/
+dist/
+out/
+.vite/
+
+# 비밀 — 저장소에 두지 않는다. 자격증명은 환경 변수나 macOS 키체인에서 읽는다
+.env
+.env.*
+!.env.example
+agent-token
+*.pem
+*.key
+
+.DS_Store

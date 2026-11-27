@@ -1,0 +1,31 @@
+{
+  "name": "xware",
+  "productName": "X Ware",
+  "version": "0.1.0",
+  "description": "VMware Fusion 위 윈도우 바탕화면을 제어하는 MCP 서버와 상태 앱",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build:mcp": "vite build --config vite.mcp.config.ts",
+    "test:unit": "vitest run",
+    "build:app": "vite build --config vite.app.config.ts && XWARE_ENTRY=preload vite build --config vite.app.config.ts && vite build --config vite.renderer.config.ts",
+    "build": "npm run build:mcp && npm run build:app",
+    "start": "npm run build && electron ."
+  },
+  "dependencies": {
+    "zod": "^4.6.2"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "@types/node": "24.13.4",
+    "electron": "^44.3.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.6",
+    "vitest": "5.0.0"
+  },
+  "main": "dist/app/main.cjs"
+}

@@ -1,0 +1,13 @@
+[package]
+name = "xware-proto"
+description = "맥 쪽(MCP·앱)과 게스트 요원이 주고받는 규약 — OS 와 무관하다"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hmac = "0.12"
+getrandom = "0.2"
