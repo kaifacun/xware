@@ -38,18 +38,19 @@ const state = { pre: null, doc: null, details: {}, fixing: false };
 //#region 점검 항목의 우리말 — MCP 도구 doctor 의 id 를 화면 문구로 옮긴다
 const CHECKS = {
   fusion: { title: 'VMware Fusion', ok: '설치되어 있습니다.', fail: '설치되어 있지 않습니다.',
-    steps: ['VMware Fusion을 설치합니다 (개인 사용 무료). 터미널에서 <code>brew install --cask vmware-fusion</code> 을 실행하거나 vmware.com에서 내려받으세요.', 'VMware Fusion을 한 번 실행해 라이선스와 macOS 권한 요청을 승인합니다.', '이 화면에서 [다시 점검]을 누릅니다.'] },
+    steps: ['VMware Fusion을 설치합니다 (개인 사용 무료). vmware.com의 Fusion 페이지에서 내려받을 수 있으며, 무료 Broadcom 계정이 필요합니다.', 'VMware Fusion을 한 번 실행해 라이선스와 macOS 권한 요청을 승인합니다.', '이 화면에서 [다시 점검]을 누릅니다.'] },
   vm: { title: '가상 머신', ok: '사용할 가상 머신을 찾았습니다.', fail: '사용할 수 있는 Windows 가상 머신이 없습니다.',
-    steps: ['VMware Fusion에서 <b>파일 › 새로 만들기</b>를 선택하고 “Microsoft에서 Windows 받기”로 Windows 11을 설치합니다.', 'Windows 사용자 계정에 <b>비밀번호</b>를 설정합니다.', '<b>가상 머신 › VMware Tools 설치</b>를 실행하고 게스트를 다시 시작합니다.', '네트워크는 기본값(NAT, “내 Mac과 공유”)을 유지합니다.'] },
+    steps: ['VMware Fusion 메뉴에서 <b>File › New…</b>를 선택하고 <b>Get Windows from Microsoft</b>로 Windows 11을 설치합니다.', 'Windows 사용자 계정에 <b>비밀번호</b>를 설정합니다.', 'VMware Fusion 메뉴 <b>Virtual Machine › Install VMware Tools</b>를 실행하고 게스트를 다시 시작합니다.', '네트워크는 기본값(NAT, “Share with my Mac”)을 유지합니다.'] },
   credentials: { title: '자격 증명', ok: '키체인 또는 환경 설정에서 읽었습니다.', fail: '저장된 자격 증명이 없습니다.',
     steps: ['[설정] 탭에서 Windows 사용자 이름·비밀번호와 VM 암호화 비밀번호를 저장합니다.'], go: 'settings', goLabel: '설정 열기' },
   power: { title: 'VM 전원', ok: '실행 중입니다.', fail: '가상 머신이 꺼져 있거나 일시 중지되어 있습니다.' },
   tools: { title: 'VMware Tools', ok: '게스트에서 실행 중입니다.', warn: '“실행 중”으로 보고되지 않았지만 게스트 에이전트가 연결되어 있어 사용에는 문제가 없습니다.', fail: '게스트에서 VMware Tools가 응답하지 않습니다.',
-    steps: ['Windows가 부팅 중이라면 1분 뒤 [다시 점검]을 누릅니다.', '그래도 안 되면 VMware Fusion의 <b>가상 머신 › VMware Tools 설치</b>를 실행하고 게스트를 다시 시작합니다.'] },
+    steps: ['Windows가 부팅 중이라면 1분 뒤 [다시 점검]을 누릅니다.', '그래도 안 되면 VMware Fusion 메뉴 <b>Virtual Machine › Install VMware Tools</b>를 실행하고 게스트를 다시 시작합니다.'] },
   signin: { title: 'Windows 로그인', ok: '사용자가 로그인되어 있습니다.', fail: 'Windows가 잠금 또는 로그인 화면에 있습니다.' },
   agent: { title: '게스트 에이전트', ok: '연결되었습니다.', fail: '게스트 에이전트가 연결되어 있지 않습니다.' },
   capture: { title: '화면 캡처', warn: 'GPU 캡처를 사용할 수 없어 느린 방식으로 동작합니다.' },
   firewall: { title: 'macOS 방화벽', warn: '방화벽이 켜져 있습니다. 에이전트가 연결되지 않으면 xware-mcp의 수신 연결을 허용하세요.' },
+  hostkeys: { title: '호스트 키 입력', warn: '일시 중지 후 재개한 VM에서는 UAC·잠금 화면용 키 입력이 전달되지 않습니다. 게스트를 다시 시작하면 복구됩니다.' },
   snapshot: { title: '스냅샷', warn: '스냅샷이 없어 문제가 생겼을 때 되돌릴 수 없습니다.', action: 'snapshot', actionLabel: '스냅샷 만들기' },
 };
 const MAIN_STEPS = ['fusion', 'vm', 'credentials', 'power', 'tools', 'signin', 'agent'];

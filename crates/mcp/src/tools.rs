@@ -187,9 +187,9 @@ const TOOLS: &[Tool] = &[
     Tool { name: "vm_state", title: "VM state", description: "Report one virtual machine: power (running, suspended or off; vmrun itself reports a suspended VM as not running, so X Ware reads the difference from the .vmx), whether it is encrypted, its snapshot names, network type and, when it runs, the VMware Tools state. guestIp true also asks for the guest IP address, which is slow (measured 17 s). Anything that could not be measured is null with a matching ...Unknown field.", schema: || schema(json!({ "guestIp": { "type": "boolean", "default": false } }), &[]) },
     Tool { name: "vm_start", title: "Start VM", description: "Power on or resume a virtual machine and wait for vmrun to return. alreadyRunning true means nothing was sent. Returning does not mean Windows has booted, that anyone is logged in or that the agent is up: desktop_info answers once it is. How long a boot or a resume takes has not been measured.", schema: || schema(json!({ "gui": { "type": "boolean", "default": true, "description": "true shows the VM window in Fusion; false runs it headless." } }), &[]) },
     Tool { name: "vm_stop", title: "Stop VM", description: "Shut a virtual machine down. mode is passed to vmrun as is: soft is its guest shutdown and hard is its power-off. X Ware has run neither yet, so how each treats unsaved work in the guest is not measured. Recorded before it is sent. Prefer vm_suspend when you only want it out of the way.", schema: || schema(json!({ "mode": { "type": "string", "enum": ["soft", "hard"], "default": "soft" } }), &[]) },
-    Tool { name: "vm_suspend", title: "Suspend VM", description: "Suspend a virtual machine to disk; vm_start resumes it where it was. Measured once: 28 s for a 4 GB guest. X Ware has not sent this itself yet.", schema: || schema(json!({}), &[]) },
+    Tool { name: "vm_suspend", title: "Suspend VM", description: "CAUTION, measured: after a suspended VM is resumed, the outside keyboard (vm_key, vm_type, vm_login) no longer reaches the guest until the guest is restarted, so a UAC prompt or a locked screen cannot be handled after a resume. Prefer leaving the VM running. Suspend a virtual machine to disk; vm_start resumes it where it was. Measured once: 28 s for a 4 GB guest. X Ware has not sent this itself yet.", schema: || schema(json!({}), &[]) },
     Tool { name: "vm_screenshot", title: "Screenshot from outside the VM", description: "Capture the VM's display from the host, without the agent (about 1 s). It shows what the agent cannot see: a UAC prompt on the secure desktop, the lock screen, the sign-in screen, a boot screen. Use the desktop screenshot tool for normal work (it is ten times faster); it falls back to this picture by itself when the agent cannot capture.", schema: || schema(json!({ "maxWidth": { "type": "integer", "minimum": 320, "maximum": 4096, "default": 1280 } }), &[]) },
-    Tool { name: "vm_key", title: "Press keys from outside the VM", description: "Press keys on the VM's own keyboard from the host, without the agent. This is the only input that reaches a UAC prompt on the secure desktop, the lock screen and the sign-in screen; the agent's click and press_key do not. Each item is one key with optional modifiers, sent in order: \"alt+y\" answers Yes on a UAC prompt and \"alt+n\" answers No (measured), \"enter\", \"tab\", \"esc\", \"ctrl+alt+delete\", \"win+r\", \"alt\" alone. Look first (vm_screenshot, or the picture a failed screenshot attached): this tool cannot see and reports only that the keys were sent. There is no mouse on this path. About 40 ms per key.", schema: || schema(json!({ "keys": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string" }, "description": "For example [\"alt+y\"] or [\"tab\", \"tab\", \"enter\"]." }, "pauseMs": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 60, "description": "Pause after each key." } }), &["keys"]) },
+    Tool { name: "vm_key", title: "Press keys from outside the VM", description: "Press keys on the VM's own keyboard from the host, without the agent. This is the only input that reaches a UAC prompt on the secure desktop, the lock screen and the sign-in screen; the agent's click and press_key do not. Each item is one key with optional modifiers, sent in order: \"alt+y\" answers Yes on a UAC prompt (measured) and \"alt+n\" answers No, \"enter\", \"tab\", \"esc\", \"ctrl+alt+delete\", \"win+r\", \"alt\" alone. Look first (vm_screenshot, or the picture a failed screenshot attached): this tool cannot see and reports only that the keys were sent. There is no mouse on this path. About 40 ms per key.", schema: || schema(json!({ "keys": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string" }, "description": "For example [\"alt+y\"] or [\"tab\", \"tab\", \"enter\"]." }, "pauseMs": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 60, "description": "Pause after each key." } }), &["keys"]) },
     Tool { name: "vm_type", title: "Type text from outside the VM", description: "Type text on the VM's own keyboard from the host, for screens the agent cannot reach (secure desktop, sign-in screen). It sends US-layout key codes, so only characters on a US keyboard work and the guest's layout must be US; anything else is refused before a single key is sent. For normal typing use type_text, which sends real characters and confirms they arrived. Do not pass passwords through this tool: vm_login signs in without the password leaving the Mac's credential store.", schema: || schema(json!({ "text": { "type": "string", "minLength": 1, "maxLength": 500 } }), &["text"]) },
     Tool { name: "vm_login", title: "Sign in at the lock screen", description: "Sign the configured guest user in at the Windows lock or sign-in screen, for example after a reboot. X Ware reads the password from the Mac's credential store and types it from outside the VM; it never appears in a tool argument or result. Refused with not_at_sign_in unless the guest is showing the sign-in screen, so the password cannot be typed into an open window. The user shown on that screen must be the configured one: look with vm_screenshot first. Afterwards it waits for the agent to call in (it does only if agent_install was run with autostart) and reports signedIn and agentConnected as measured. One attempt per call; it does not retry a wrong password.", schema: || schema(json!({ "waitForAgentMs": { "type": "integer", "minimum": 0, "maximum": 120000, "default": 45000 } }), &[]) },
     Tool { name: "snapshot_list", title: "List snapshots", description: "List the snapshot names of a virtual machine, running or not. Fast (measured 0.2 s).", schema: || schema(json!({}), &[]) },
@@ -422,13 +422,13 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
                 mks::key(&vm.vmx, *usage, *mods).map_err(|e| Fail::new(&e.code, format!("Stopped at key {} of {} (the ones before it were sent): {}", i + 1, combos.len(), e.message)))?;
                 std::thread::sleep(pause);
             }
-            plain(json!({ "sent": combos.len(), "elapsedMs": started.elapsed().as_millis() as u64, "path": "host keyboard (vmcli)", "note": "Sent, not confirmed: this path cannot see. Look at the screen." }))
+            plain(json!({ "sent": combos.len(), "elapsedMs": started.elapsed().as_millis() as u64, "path": "host keyboard (vmcli)", "note": host_keys_note(&vm.vmx, "Sent, not confirmed: this path cannot see. Look at the screen.") }))
         }
         "vm_type" => {
             let vm = resolve(&args)?;
             let started = std::time::Instant::now();
             let n = mks::type_text(&vm.vmx, str_arg(&args, "text")?)?;
-            plain(json!({ "typedKeys": n, "elapsedMs": started.elapsed().as_millis() as u64, "path": "host keyboard (vmcli), US layout", "note": "Sent, not confirmed: this path cannot see. Look at the screen." }))
+            plain(json!({ "typedKeys": n, "elapsedMs": started.elapsed().as_millis() as u64, "path": "host keyboard (vmcli), US layout", "note": host_keys_note(&vm.vmx, "Sent, not confirmed: this path cannot see. Look at the screen.") }))
         }
         "vm_login" => login(server, &args),
         "snapshot_list" => {
@@ -512,7 +512,7 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
     let installed = std::path::Path::new(fusion::FUSION_APP).exists() && std::path::Path::new(fusion::VMRUN).exists();
     if !installed {
         out.push(with_fix(check("fusion", "VMware Fusion", "fail", "Not installed: /Applications/VMware Fusion.app is missing."), "user", &[
-            "1. Install VMware Fusion (free for personal use). Either run `brew install --cask vmware-fusion`, or download it from https://www.vmware.com/products/desktop-hypervisor/workstation-and-fusion (needs a free Broadcom account).".into(),
+            "1. Install VMware Fusion (free for personal use): download it from https://www.vmware.com/products/desktop-hypervisor/workstation-and-fusion (the download needs a free Broadcom account; there is no Homebrew cask for it).".into(),
             "2. Open VMware Fusion once and accept the license and the macOS permission prompts.".into(),
             "3. Call doctor again.".into(),
         ]));
@@ -691,6 +691,9 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
     //#endregion
 
     //#region 8. 막지는 않지만 알아 둘 것
+    if host_keys_marker(&vm.vmx).exists() {
+        out.push(with_fix(check("hostkeys", "Outside keyboard (UAC, lock screen)", "warn", HOST_KEYS_LOST), "agent", &["When convenient (it closes what is open in the guest; ask the user), restart the guest: vm_stop, vm_start, then vm_login.".into()]));
+    }
     let fw = std::process::Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw").arg("--getglobalstate").output().map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase()).unwrap_or_default();
     if fw.contains("enabled") {
         out.push(check("firewall", "macOS firewall", "warn", "On. The agent connects in to this Mac on port 47810; if it ever fails to connect, allow incoming connections for xware-mcp in System Settings > Network > Firewall. (Not measured with the firewall on.)"));
@@ -704,16 +707,35 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
 }
 //#endregion
 
+//#region 호스트 키 입력이 살아 있는가
+/// 실측(2026-11-27, Fusion 26.0.1, 창 없이 켠 VM): **일시 중지했다 재개하면 vmcli 의 키 입력이 게스트에 닿지 않는다.**
+/// vmcli 는 성공이라 답하고, VMware Fusion 앱을 열어도 돌아오지 않았다. 게스트를 껐다 켜면 다시 닿는다.
+/// 그래서 X Ware 가 재개시킨 VM 에 표시를 남기고, 차갑게 켤 때 지운다. ⚠️ Fusion 창에서 사람이 재개한 경우는 재지 않았다
+fn host_keys_marker(vmx: &str) -> std::path::PathBuf {
+    store::vm_dir(vmx).join("host-keys-lost-after-resume")
+}
+const HOST_KEYS_LOST: &str = "This VM was resumed from suspend, and after a resume the outside keyboard (vm_key, vm_type, vm_login) does not reach the guest although VMware reports success (measured). It works again after the guest is restarted: vm_stop, vm_start, vm_login.";
+fn host_keys_note(vmx: &str, otherwise: &str) -> Value {
+    if host_keys_marker(vmx).exists() { format!("WARNING: {HOST_KEYS_LOST}").into() } else { otherwise.into() }
+}
+//#endregion
+
 //#region 켜기
-/// VM 을 켠다. 실측(2026-11-27): Fusion 앱이 떠 있지 않으면 `start … gui` 는 "The operation is not supported" 로
+/// VM 을 켠다. 실측(2026-11-27): 이 Mac 에서 `start … gui` 는 (Fusion 앱이 꺼져 있든 켜져 있든) "The operation is not supported" 로
 /// 곧바로 거절되고, `nogui` 는 VM 을 켜지만 **vmrun 자신은 돌아오지 않는다**(200초 넘게). 그래서 창 있는 켜기가
 /// 거절되면 창 없이 켜고, vmrun 이 끝나기를 기다리지 않고 「도는가」를 재어서 답한다
 fn start_vm(vmx: &str, gui: bool) -> Res<Output> {
     let started = std::time::Instant::now();
+    if fusion::is_suspended(vmx) {
+        let _ = store::write_private(&host_keys_marker(vmx), "resumed");
+    } else {
+        let _ = std::fs::remove_file(host_keys_marker(vmx));
+    }
+    let resumed = host_keys_marker(vmx).exists();
     let mut headless = !gui;
     if gui {
         match fusion::vmrun(&["start", vmx, "gui"], false, Duration::from_secs(180)) {
-            Ok(_) => return plain(json!({ "started": true, "running": fusion::is_running(vmx).ok(), "window": true, "elapsedMs": started.elapsed().as_millis() as u64 })),
+            Ok(_) => return plain(json!({ "started": true, "running": fusion::is_running(vmx).ok(), "window": true, "resumedFromSuspend": resumed, "warning": if resumed { Value::from(HOST_KEYS_LOST) } else { Value::Null }, "elapsedMs": started.elapsed().as_millis() as u64 })),
             Err(e) if e.message.to_lowercase().contains("not supported") => headless = true,
             Err(e) => return Err(e),
         }
@@ -733,8 +755,8 @@ fn start_vm(vmx: &str, gui: bool) -> Res<Output> {
     if !running {
         return Err(Fail::new("vm_start_failed", "The virtual machine did not come up within 60 s. Open VMware Fusion and start it there to see what it says (a missing disk, a prompt that needs an answer)."));
     }
-    plain(json!({ "started": true, "running": true, "window": !headless, "elapsedMs": started.elapsed().as_millis() as u64,
-        "note": if headless { Value::from("Started without a window, because VMware Fusion refused to open one (it does when the Fusion app is not running). The VM works the same; open VMware Fusion to see its window. The guest is booting now: after a boot it stops at the sign-in screen, so call vm_login next.") } else { Value::Null } }))
+    plain(json!({ "started": true, "running": true, "window": !headless, "resumedFromSuspend": resumed, "warning": if resumed { Value::from(HOST_KEYS_LOST) } else { Value::Null }, "elapsedMs": started.elapsed().as_millis() as u64,
+        "note": if headless { Value::from("Started without a window, because vmrun refused to start it with one (\"The operation is not supported\"; measured with the Fusion app both closed and open, cause unknown). The VM works the same. The guest is booting now: after a boot it stops at the sign-in screen, so call vm_login next.") } else { Value::Null } }))
 }
 //#endregion
 
@@ -777,6 +799,21 @@ fn agent_here(server: &mut Server, vmx: &str) -> bool {
     server.hub().and_then(|h| h.info()).ok().and_then(|i| i.get("agents").and_then(|a| a.as_array()).map(|a| a.iter().any(|x| x.get("vm").and_then(|v| v.as_str()) == Some(key.as_str())))).unwrap_or(false)
 }
 
+/// 에이전트가 열린 바탕화면을 보고 있는가. 에이전트가 없으면 None.
+/// 실측: 잠금 화면의 첫 장(시계가 보이는 가림막)은 에이전트가 **찍을 수 있다** — 그래서 캡처 성공만으로는 모자라고,
+/// 맨 앞 창이 잠금 앱(LockApp)이 아닌지도 본다. 비밀번호 칸이 선 뒤에는 캡처가 실패한다
+fn desktop_open(server: &mut Server, vmx: &str) -> Option<bool> {
+    if !agent_here(server, vmx) {
+        return None;
+    }
+    let info = server.agent_call(vmx, "info", json!({})).ok()?;
+    let front = info["foreground"]["process"].as_str().unwrap_or("").to_lowercase();
+    if front.contains("lockapp") || front.contains("logonui") {
+        return Some(false);
+    }
+    Some(server.agent_call(vmx, "screenshot", json!({ "region": { "x": 0, "y": 0, "w": 32, "h": 32 } })).is_ok())
+}
+
 /// 잠금·로그인 화면에서 설정된 사용자로 들어간다. 비밀번호는 맥의 자격증명 저장소에서 읽어 바깥 키보드로 친다
 fn login(server: &mut Server, args: &Value) -> Res<Output> {
     let vm = resolve(args)?;
@@ -792,6 +829,13 @@ fn login(server: &mut Server, args: &Value) -> Res<Output> {
     if !has(&before, "logonui.exe") {
         return Err(Fail::new("not_at_sign_in", "The guest is not showing the lock or sign-in screen (LogonUI is not running), so the password was not typed. If a user is already signed in there is nothing to do; look with vm_screenshot."));
     }
+    // 둘째 확인: 에이전트가 열린 바탕화면을 보고 있으면(잠금 화면이 아니면) 치지 않는다
+    if desktop_open(server, &vm.vmx) == Some(true) {
+        return Err(Fail::new("not_at_sign_in", "The guest agent sees an open desktop, so a user is signed in and the screen is not locked. The password was not typed."));
+    }
+    if host_keys_marker(&vm.vmx).exists() {
+        return Err(Fail::new("host_keys_lost", format!("{HOST_KEYS_LOST} The password was not typed.")));
+    }
     store::journal("vm_login", &vm.vmx, "", "sent");
     let started = std::time::Instant::now();
     // 가림막을 걷고(이미 걷혔으면 빈칸 하나가 칸에 들어간다) 칸을 비운 뒤 친다
@@ -805,10 +849,13 @@ fn login(server: &mut Server, args: &Value) -> Res<Output> {
 
     // 들어갔는가를 잰다: 게스트 에이전트가 걸어 오거나, 바탕화면(explorer)이 뜨고 LogonUI 가 사라지거나
     let wait = Duration::from_millis(args.get("waitForAgentMs").and_then(|v| v.as_u64()).unwrap_or(45_000).min(120_000));
-    let (mut signed_in, mut connected) = (None, false);
+    let mut signed_in = None;
+    let mut connected;
     loop {
-        if agent_here(server, &vm.vmx) {
-            connected = true;
+        // ★ 에이전트가 붙어 있다는 것만으로는 로그인된 것이 아니다 — 잠긴 세션에서도 에이전트는 붙어 있다(실측).
+        //   열린 바탕화면을 **볼 수 있을 때** 들어간 것이다
+        connected = agent_here(server, &vm.vmx);
+        if desktop_open(server, &vm.vmx) == Some(true) {
             signed_in = Some(true);
             break;
         }
@@ -816,6 +863,9 @@ fn login(server: &mut Server, args: &Value) -> Res<Output> {
             if let Ok(now) = guest_processes(&vm.vmx) {
                 signed_in = Some(has(&now, "explorer.exe") && !has(&now, "logonui.exe"));
             }
+        }
+        if signed_in == Some(true) && connected {
+            break;
         }
         if started.elapsed() > wait || (signed_in == Some(true) && agent::token(&vm.vmx).is_none()) {
             // 로그인 직후에는 프로그램 목록을 묻는 데만 10초 넘게 걸린다(실측) — 시한이 다했어도 마지막으로 한 번 더 잰다
@@ -836,7 +886,7 @@ fn login(server: &mut Server, args: &Value) -> Res<Output> {
         "elapsedMs": started.elapsed().as_millis() as u64,
         "note": match (signed_in, connected) {
             (Some(true), true) => Value::Null,
-            (Some(true), false) => "Signed in, but the agent did not call in. It starts by itself only when agent_install was run with autostart true; run agent_install now.".into(),
+            (Some(true), false) => "The password was accepted, but the guest agent has not connected. Look with vm_screenshot first: after signing in Windows sometimes shows a full-screen setup page (for example \"Protect your files by backing up your PC\") before the desktop, and startup programs wait behind it. Answer it with vm_key (tab or shift+tab to move, enter to choose; check the focus ring in a screenshot between keys). If the desktop is showing, run agent_install (it starts by itself only when installed with autostart true).".into(),
             (Some(false), _) => "The sign-in screen is still showing. Do not repeat blindly (wrong passwords can lock the account): look with vm_screenshot. The user shown may not be the configured one, the guest keyboard layout may not be US, or the stored password may be wrong.".into(),
             (None, _) => "Could not measure whether the sign-in worked. Look with vm_screenshot.".into(),
         },

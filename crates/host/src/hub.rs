@@ -26,12 +26,21 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 짧으면 게스트 에이전트는 아직 기다리는데 맥 쪽이 먼저 "결과 불명" 이라 답한다
 const AGENT_REPLY: Duration = Duration::from_secs(150);
 
-/// 이 실행 파일의 지문(판본 + 크기 + 고친 때). 다시 지으면 판본 글자는 그대로라도 지문이 달라져, 묵은 허브를 알아본다
+/// 이 실행 파일의 지문(판본 + 크기 + 내용 해시). 다시 지으면 판본 글자는 그대로라도 지문이 달라져, 묵은 허브를 알아본다.
+/// ★ 고친 때(mtime)는 쓰지 않는다 — 같은 파일을 복사해 둔 것(앱 번들 안의 xware-mcp)이 다른 판으로 읽혀,
+///   두 자리의 서버가 서로의 허브를 번갈아 내리게 된다
 pub fn build_id() -> String {
-    let meta = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok());
-    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-    let mtime = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-    format!("{VERSION}-{size}-{mtime}")
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let bytes = std::env::current_exe().ok().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in &bytes {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        format!("{VERSION}-{}-{h:016x}", bytes.len())
+    })
+    .clone()
 }
 
 pub fn socket_path() -> PathBuf {
