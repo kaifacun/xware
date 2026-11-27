@@ -1,5 +1,6 @@
 #!/bin/sh
 # 새 판본을 빌드·서명하고 공개 저장소에 올린다(OTA). Side X 와 같은 구조다:
+#   (공개 주소 = <SUPABASE_URL>/storage/v1/object/public/<버킷>/<폴더>, 폴더 기본값 xware — Side X 와 같은 버킷의 다른 폴더)
 #   <공개 주소>/feed/darwin-arm64.json      서명된 피드 (앱이 읽는다)
 #   <공개 주소>/<판본>/XWare-<판본>-arm64.zip   업데이트 꾸러미
 #   <공개 주소>/<판본>/XWare-<판본>-arm64.dmg   처음 설치용
@@ -26,8 +27,12 @@ if [ -n "$(val XWARE_SIGN_IDENTITY)" ]; then
   security show-keychain-info "$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1 || { echo "로그인 키체인에 접근할 수 없습니다. 먼저: security unlock-keychain ~/Library/Keychains/login.keychain-db"; exit 1; }
 fi
 SUPABASE_URL=$(val SUPABASE_URL); BUCKET=$(val SUPABASE_RELEASE_BUCKET)
+# 버킷 안의 폴더. Side X 와 버킷을 함께 쓰므로 기본은 xware 다.
+# ★ Side X 의 배포는 버킷 뿌리의 낱 파일과 「뿌리 폴더 바로 아래의 파일」을 묵은 것으로 보고 지운다(scripts/publish.mjs pruneOld).
+#   우리 파일은 전부 <폴더>/feed/… 와 <폴더>/<판본>/… — 두 단계 아래라 그 정리에 걸리지 않는다. <폴더>/ 바로 아래에는 파일을 두지 않는다
+PREFIX=$(val SUPABASE_RELEASE_PREFIX); PREFIX=${PREFIX:-xware}
 FEED_BASE=$(val XWARE_UPDATE_FEED_BASE)
-[ -z "$FEED_BASE" ] && [ -n "$SUPABASE_URL" ] && [ -n "$BUCKET" ] && FEED_BASE="$SUPABASE_URL/storage/v1/object/public/$BUCKET"
+[ -z "$FEED_BASE" ] && [ -n "$SUPABASE_URL" ] && [ -n "$BUCKET" ] && FEED_BASE="$SUPABASE_URL/storage/v1/object/public/$BUCKET/$PREFIX"
 [ -n "$FEED_BASE" ] || { echo ".env.release 에 XWARE_UPDATE_FEED_BASE (또는 SUPABASE_URL 과 SUPABASE_RELEASE_BUCKET) 가 필요합니다."; exit 1; }
 if [ "$DRY" = 0 ]; then
   [ -n "$SUPABASE_URL" ] && [ -n "$BUCKET" ] && [ -n "$(val SUPABASE_SERVICE_KEY)" ] || { echo "올리려면 .env.release 에 SUPABASE_URL · SUPABASE_RELEASE_BUCKET · SUPABASE_SERVICE_KEY 가 필요합니다."; exit 1; }
@@ -97,9 +102,9 @@ upload() { # <로컬 파일> <버킷 안 경로> <content-type>
     | curl -fsS -K - -X POST --data-binary "@$1" "$SUPABASE_URL/storage/v1/object/$BUCKET/$2" >/dev/null
   echo "올림: $2"
 }
-upload "$ZIP" "$VERSION/XWare-$VERSION-arm64.zip" application/zip
-upload "$DMG" "$VERSION/XWare-$VERSION-arm64.dmg" application/x-apple-diskimage
-upload "$FEED" "feed/darwin-arm64.json" application/json
+upload "$ZIP" "$PREFIX/$VERSION/XWare-$VERSION-arm64.zip" application/zip
+upload "$DMG" "$PREFIX/$VERSION/XWare-$VERSION-arm64.dmg" application/x-apple-diskimage
+upload "$FEED" "$PREFIX/feed/darwin-arm64.json" application/json
 #endregion
 
 echo "배포 완료: $VERSION (공증: $NOTARIZED)"
