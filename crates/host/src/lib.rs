@@ -3,6 +3,7 @@ pub mod agent;
 pub mod creds;
 pub mod fusion;
 pub mod hub;
+pub mod mks;
 pub mod store;
 
 /// 실패의 이름과 글. 이름이 부른 쪽의 다음 행동을 고른다

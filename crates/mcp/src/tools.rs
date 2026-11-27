@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
-use xware_host::{agent, creds, fusion, store, Fail, Res};
+use xware_host::{agent, creds, fusion, mks, store, Fail, Res};
 
 use crate::{resolve, Server};
 
@@ -172,7 +172,10 @@ const TOOLS: &[Tool] = &[
     Tool { name: "vm_start", title: "Start VM", description: "Power on or resume a virtual machine and wait for vmrun to return. alreadyRunning true means nothing was sent. Returning does not mean Windows has booted, that anyone is logged in or that the agent is up: desktop_info answers once it is. How long a boot or a resume takes has not been measured.", schema: || schema(json!({ "gui": { "type": "boolean", "default": true, "description": "true shows the VM window in Fusion; false runs it headless." } }), &[]) },
     Tool { name: "vm_stop", title: "Stop VM", description: "Shut a virtual machine down. mode is passed to vmrun as is: soft is its guest shutdown and hard is its power-off. X Ware has run neither yet, so how each treats unsaved work in the guest is not measured. Recorded before it is sent. Prefer vm_suspend when you only want it out of the way.", schema: || schema(json!({ "mode": { "type": "string", "enum": ["soft", "hard"], "default": "soft" } }), &[]) },
     Tool { name: "vm_suspend", title: "Suspend VM", description: "Suspend a virtual machine to disk; vm_start resumes it where it was. Measured once: 28 s for a 4 GB guest. X Ware has not sent this itself yet.", schema: || schema(json!({}), &[]) },
-    Tool { name: "vm_screenshot", title: "Screenshot through vmrun (slow path)", description: "Capture the guest display through vmrun instead of the agent, as a JPEG no wider than maxWidth. Use it only when the agent cannot answer (not installed, not running, nobody logged in): it is slower (measured 7.5 s on the first call, about 0.9 s after) and needs guest credentials and VMware Tools. Coordinates work the same way: screen position = image position * screenPxPerImagePx. What it shows while the session is locked or a UAC prompt is up has not been measured.", schema: || schema(json!({ "maxWidth": { "type": "integer", "minimum": 320, "maximum": 4096, "default": 1280 } }), &[]) },
+    Tool { name: "vm_screenshot", title: "Screenshot from outside the VM", description: "Capture the VM's display from the host, without the agent (about 1 s). It shows what the agent cannot see: a UAC prompt on the secure desktop, the lock screen, the sign-in screen, a boot screen. Use the desktop screenshot tool for normal work (it is ten times faster); it falls back to this picture by itself when the agent cannot capture.", schema: || schema(json!({ "maxWidth": { "type": "integer", "minimum": 320, "maximum": 4096, "default": 1280 } }), &[]) },
+    Tool { name: "vm_key", title: "Press keys from outside the VM", description: "Press keys on the VM's own keyboard from the host, without the agent. This is the only input that reaches a UAC prompt on the secure desktop, the lock screen and the sign-in screen; the agent's click and press_key do not. Each item is one key with optional modifiers, sent in order: \"alt+y\" answers Yes on a UAC prompt and \"alt+n\" answers No (measured), \"enter\", \"tab\", \"esc\", \"ctrl+alt+delete\", \"win+r\", \"alt\" alone. Look first (vm_screenshot, or the picture a failed screenshot attached): this tool cannot see and reports only that the keys were sent. There is no mouse on this path. About 40 ms per key.", schema: || schema(json!({ "keys": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string" }, "description": "For example [\"alt+y\"] or [\"tab\", \"tab\", \"enter\"]." }, "pauseMs": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 60, "description": "Pause after each key." } }), &["keys"]) },
+    Tool { name: "vm_type", title: "Type text from outside the VM", description: "Type text on the VM's own keyboard from the host, for screens the agent cannot reach (secure desktop, sign-in screen). It sends US-layout key codes, so only characters on a US keyboard work and the guest's layout must be US; anything else is refused before a single key is sent. For normal typing use type_text, which sends real characters and confirms they arrived. Do not pass passwords through this tool: vm_login signs in without the password leaving the Mac's credential store.", schema: || schema(json!({ "text": { "type": "string", "minLength": 1, "maxLength": 500 } }), &["text"]) },
+    Tool { name: "vm_login", title: "Sign in at the lock screen", description: "Sign the configured guest user in at the Windows lock or sign-in screen, for example after a reboot. X Ware reads the password from the Mac's credential store and types it from outside the VM; it never appears in a tool argument or result. Refused with not_at_sign_in unless the guest is showing the sign-in screen, so the password cannot be typed into an open window. The user shown on that screen must be the configured one: look with vm_screenshot first. Afterwards it waits for the agent to call in (it does only if agent_install was run with autostart) and reports signedIn and agentConnected as measured. One attempt per call; it does not retry a wrong password.", schema: || schema(json!({ "waitForAgentMs": { "type": "integer", "minimum": 0, "maximum": 120000, "default": 45000 } }), &[]) },
     Tool { name: "snapshot_list", title: "List snapshots", description: "List the snapshot names of a virtual machine, running or not. Fast (measured 0.2 s).", schema: || schema(json!({}), &[]) },
     Tool { name: "snapshot_create", title: "Create snapshot", description: "Take a snapshot of a virtual machine in its current state. If the name is already taken nothing is created and the result says created false with reason name_taken, so that a name always means one snapshot. X Ware has not created one yet, so how long it takes is not measured.", schema: || schema(snapshot_name(), &["name"]) },
     Tool { name: "snapshot_revert", title: "Revert to snapshot", description: "Put a virtual machine back to a snapshot. Everything that happened in the guest after it is gone, for every user of that VM, and this cannot be undone. Recorded before it is sent and never retried automatically. The result carries running, measured afterwards: call vm_start if it is false. If the call times out the outcome is unknown: read vm_state rather than reverting again. X Ware has not reverted yet, so its timing and what state it leaves the VM in are not measured.", schema: || schema(snapshot_name(), &["name"]) },
@@ -244,7 +247,24 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
                 "press_key" => "key",
                 other => other,
             };
-            let mut result = server.agent_call(&vm.vmx, op, without_vm(args))?;
+            let mut result = match server.agent_call(&vm.vmx, op, without_vm(args.clone())) {
+                // ★ 요원이 못 보는 화면(UAC 보안 바탕화면·잠금 화면)이거나 요원이 없을 때: 「보기」는 바깥에서 찍어서라도 답한다.
+                //   모델이 무엇이 떠 있는지 **보고** 답하게 하려는 것이다 — 보지 않고 Yes 를 누르지 않는다
+                Err(e) if name == "screenshot" && matches!(e.code.as_str(), "capture_failed" | "agent_not_connected" | "agent_not_installed") => {
+                    let mut out = host_shot(&vm.vmx, args.get("maxWidth").and_then(|v| v.as_u64()).unwrap_or(1280)).map_err(|h| Fail::new(&e.code, format!("{} The host capture failed too: {}", e.message, h.message)))?;
+                    if let Some(m) = out.result.as_object_mut() {
+                        m.insert("agentCould".into(), false.into());
+                        m.insert("agentError".into(), e.code.clone().into());
+                        m.insert("note".into(), if e.code == "capture_failed" {
+                            "The agent could not capture, which happens on a secure desktop: a UAC prompt or the lock screen. This picture was taken from outside the VM and is the WHOLE screen (region and window were ignored). The agent's mouse and keyboard do not reach that screen: use vm_key (alt+y / alt+n on a UAC prompt) or vm_login at the sign-in screen."
+                        } else {
+                            "The agent is not connected, so this picture was taken from outside the VM and is the WHOLE screen. If it shows the sign-in screen use vm_login; if it shows the desktop run agent_install."
+                        }.into());
+                    }
+                    return Ok(out);
+                }
+                r => r?,
+            };
             // 요원이 그림을 실었으면(스크린샷·번호 그린 장면·손짓 뒤의 조각) 꺼내어 그림으로 붙인다
             let image = result.as_object_mut().and_then(|m| m.remove("data")).and_then(|d| d.as_str().map(|s| ("image/jpeg".to_string(), s.to_string())));
             if name == "screenshot" && image.is_none() {
@@ -332,28 +352,26 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
         }
         "vm_screenshot" => {
             let vm = resolve(&args)?;
-            let dir = std::env::temp_dir().join(format!("xware-shot-{}", std::process::id()));
-            let _ = std::fs::create_dir_all(&dir);
-            let (png, jpg) = (dir.join("s.png").to_string_lossy().to_string(), dir.join("s.jpg").to_string_lossy().to_string());
-            let outcome = (|| {
-                let c = fusion::vmrun(&["captureScreen", &vm.vmx, &png], true, Duration::from_secs(45))?;
-                let (sw, sh) = sips_size(&png).ok_or_else(|| Fail::new("vmrun_failed", "captureScreen wrote a file that could not be read as an image."))?;
-                let width = args.get("maxWidth").and_then(|v| v.as_u64()).unwrap_or(1280).clamp(320, 4096) as u32;
-                let width = width.min(sw);
-                let conv = std::process::Command::new("/usr/bin/sips").args(["--resampleWidth", &width.to_string(), "-s", "format", "jpeg", "-s", "formatOptions", "75", &png, "--out", &jpg]).output();
-                if !conv.map(|o| o.status.success()).unwrap_or(false) {
-                    return Err(Fail::new("vmrun_failed", "The capture could not be converted to JPEG."));
-                }
-                let (iw, ih) = sips_size(&jpg).unwrap_or((width, 0));
-                let bytes = std::fs::read(&jpg).map_err(|e| Fail::new("vmrun_failed", e.to_string()))?;
-                Ok(Output {
-                    result: json!({ "screen": { "w": sw, "h": sh, "space": "guest physical pixels" }, "image": { "w": iw, "h": ih }, "screenPxPerImagePx": sw as f64 / iw as f64, "elapsedMs": c.elapsed_ms }),
-                    image: Some(("image/jpeg".into(), base64(&bytes))),
-                })
-            })();
-            let _ = std::fs::remove_dir_all(&dir);
-            outcome
+            host_shot(&vm.vmx, args.get("maxWidth").and_then(|v| v.as_u64()).unwrap_or(1280))
         }
+        "vm_key" => {
+            let vm = resolve(&args)?;
+            let combos: Vec<(u8, u8)> = args.get("keys").and_then(|v| v.as_array()).ok_or_else(|| Fail::new("bad_args", "keys is required."))?.iter().map(|k| mks::parse_combo(k.as_str().unwrap_or(""))).collect::<Res<Vec<_>>>()?;
+            let pause = Duration::from_millis(args.get("pauseMs").and_then(|v| v.as_u64()).unwrap_or(60).min(2000));
+            let started = std::time::Instant::now();
+            for (i, (usage, mods)) in combos.iter().enumerate() {
+                mks::key(&vm.vmx, *usage, *mods).map_err(|e| Fail::new(&e.code, format!("Stopped at key {} of {} (the ones before it were sent): {}", i + 1, combos.len(), e.message)))?;
+                std::thread::sleep(pause);
+            }
+            plain(json!({ "sent": combos.len(), "elapsedMs": started.elapsed().as_millis() as u64, "path": "host keyboard (vmcli)", "note": "Sent, not confirmed: this path cannot see. Look at the screen." }))
+        }
+        "vm_type" => {
+            let vm = resolve(&args)?;
+            let started = std::time::Instant::now();
+            let n = mks::type_text(&vm.vmx, str_arg(&args, "text")?)?;
+            plain(json!({ "typedKeys": n, "elapsedMs": started.elapsed().as_millis() as u64, "path": "host keyboard (vmcli), US layout", "note": "Sent, not confirmed: this path cannot see. Look at the screen." }))
+        }
+        "vm_login" => login(server, &args),
         "snapshot_list" => {
             let vm = resolve(&args)?;
             plain(json!({ "snapshots": fusion::snapshots(&vm.vmx)? }))
@@ -384,6 +402,112 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
         other => Err(Fail::new("unknown_tool", format!("No tool named {other}."))),
     }
 }
+
+//#region VM 바깥에서 찍기·로그인
+/// VM 화면을 바깥에서 찍는다: vmcli(0.9초)가 먼저, 안 되면 vmrun
+fn host_shot(vmx: &str, max_width: u64) -> Res<Output> {
+    let dir = std::env::temp_dir().join(format!("xware-shot-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let (png, jpg) = (dir.join("s.png").to_string_lossy().to_string(), dir.join("s.jpg").to_string_lossy().to_string());
+    let outcome = (|| {
+        let (c, via) = match mks::screenshot(vmx, &png) {
+            Ok(c) => (c, "vmcli"),
+            Err(_) => (fusion::vmrun(&["captureScreen", vmx, &png], true, Duration::from_secs(45))?, "vmrun"),
+        };
+        let (sw, sh) = sips_size(&png).ok_or_else(|| Fail::new("host_capture_failed", "The host capture wrote a file that could not be read as an image."))?;
+        let width = (max_width.clamp(320, 4096) as u32).min(sw);
+        let conv = std::process::Command::new("/usr/bin/sips").args(["--resampleWidth", &width.to_string(), "-s", "format", "jpeg", "-s", "formatOptions", "75", &png, "--out", &jpg]).output();
+        if !conv.map(|o| o.status.success()).unwrap_or(false) {
+            return Err(Fail::new("host_capture_failed", "The capture could not be converted to JPEG."));
+        }
+        let (iw, ih) = sips_size(&jpg).unwrap_or((width, 0));
+        let bytes = std::fs::read(&jpg).map_err(|e| Fail::new("host_capture_failed", e.to_string()))?;
+        Ok(Output {
+            result: json!({ "screen": { "w": sw, "h": sh, "space": "guest physical pixels" }, "image": { "w": iw, "h": ih }, "screenPxPerImagePx": sw as f64 / iw as f64, "elapsedMs": c.elapsed_ms, "source": format!("host ({via})") }),
+            image: Some(("image/jpeg".into(), base64(&bytes))),
+        })
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// 게스트에서 도는 프로그램 이름들(소문자). vmrun 이라 초 단위로 느리다
+fn guest_processes(vmx: &str) -> Res<Vec<String>> {
+    let out = fusion::vmrun(&["listProcessesInGuest", vmx], true, Duration::from_secs(60))?.stdout;
+    Ok(out.lines().filter_map(|l| l.split("cmd=").nth(1)).map(|c| c.trim().to_lowercase()).collect())
+}
+
+fn agent_here(server: &mut Server, vmx: &str) -> bool {
+    let key = store::vm_key(vmx);
+    server.hub().and_then(|h| h.info()).ok().and_then(|i| i.get("agents").and_then(|a| a.as_array()).map(|a| a.iter().any(|x| x.get("vm").and_then(|v| v.as_str()) == Some(key.as_str())))).unwrap_or(false)
+}
+
+/// 잠금·로그인 화면에서 설정된 사용자로 들어간다. 비밀번호는 맥의 자격증명 저장소에서 읽어 바깥 키보드로 친다
+fn login(server: &mut Server, args: &Value) -> Res<Output> {
+    let vm = resolve(args)?;
+    let c = creds::read();
+    let pass = c.guest_pass.clone().ok_or_else(|| Fail::new("guest_credentials_missing", "No guest password is configured. Set it in the X Ware app, or as XWARE_VM_PASS."))?;
+    if pass.chars().any(|ch| mks::usage_for_char(ch).is_none() || ch == '\n' || ch == '\t') {
+        return Err(Fail::new("untypable_text", "The configured guest password holds a character that is not on a US keyboard, so the outside keyboard cannot type it. Nothing was typed."));
+    }
+    // ★ 로그인 화면이 아닌데 치면 비밀번호가 열린 창에 찍힌다 — 화면을 쥔 것이 LogonUI 이고 바탕화면(explorer)이 없을 때만 친다.
+    //   (잠긴 세션은 explorer 가 살아 있다: 그때는 explorer 가 있어도 LogonUI 가 있으면 잠금 화면이다 — consent.exe(UAC)와는 다르다)
+    let before = guest_processes(&vm.vmx)?;
+    let has = |list: &[String], name: &str| list.iter().any(|p| p.contains(name));
+    if !has(&before, "logonui.exe") {
+        return Err(Fail::new("not_at_sign_in", "The guest is not showing the lock or sign-in screen (LogonUI is not running), so the password was not typed. If a user is already signed in there is nothing to do; look with vm_screenshot."));
+    }
+    store::journal("vm_login", &vm.vmx, "", "sent");
+    let started = std::time::Instant::now();
+    // 가림막을 걷고(이미 걷혔으면 빈칸 하나가 칸에 들어간다) 칸을 비운 뒤 친다
+    mks::key(&vm.vmx, 44, 0)?;
+    std::thread::sleep(Duration::from_millis(1800));
+    mks::key(&vm.vmx, 4, mks::CTRL)?;
+    mks::key(&vm.vmx, 76, 0)?;
+    mks::type_text(&vm.vmx, &pass)?;
+    mks::key(&vm.vmx, 40, 0)?;
+    let typed_ms = started.elapsed().as_millis() as u64;
+
+    // 들어갔는가를 잰다: 요원이 걸어 오거나, 바탕화면(explorer)이 뜨고 LogonUI 가 사라지거나
+    let wait = Duration::from_millis(args.get("waitForAgentMs").and_then(|v| v.as_u64()).unwrap_or(45_000).min(120_000));
+    let (mut signed_in, mut connected) = (None, false);
+    loop {
+        if agent_here(server, &vm.vmx) {
+            connected = true;
+            signed_in = Some(true);
+            break;
+        }
+        if signed_in != Some(true) {
+            if let Ok(now) = guest_processes(&vm.vmx) {
+                signed_in = Some(has(&now, "explorer.exe") && !has(&now, "logonui.exe"));
+            }
+        }
+        if started.elapsed() > wait || (signed_in == Some(true) && agent::token(&vm.vmx).is_none()) {
+            // 로그인 직후에는 프로그램 목록을 묻는 데만 10초 넘게 걸린다(실측) — 시한이 다했어도 마지막으로 한 번 더 잰다
+            if signed_in != Some(true) {
+                if let Ok(now) = guest_processes(&vm.vmx) {
+                    signed_in = Some(has(&now, "explorer.exe") && !has(&now, "logonui.exe"));
+                }
+            }
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    store::journal("vm_login", &vm.vmx, "", match signed_in { Some(true) => "ok", Some(false) => "failed", None => "unknown" });
+    plain(json!({
+        "signedIn": signed_in,
+        "agentConnected": connected,
+        "typedMs": typed_ms,
+        "elapsedMs": started.elapsed().as_millis() as u64,
+        "note": match (signed_in, connected) {
+            (Some(true), true) => Value::Null,
+            (Some(true), false) => "Signed in, but the agent did not call in. It starts by itself only when agent_install was run with autostart true; run agent_install now.".into(),
+            (Some(false), _) => "The sign-in screen is still showing. Do not repeat blindly (wrong passwords can lock the account): look with vm_screenshot. The user shown may not be the configured one, the guest keyboard layout may not be US, or the stored password may be wrong.".into(),
+            (None, _) => "Could not measure whether the sign-in worked. Look with vm_screenshot.".into(),
+        },
+    }))
+}
+//#endregion
 
 //#region 요원 심기 — vmrun 으로 파일 넷을 넣고 바탕화면에서 띄운다
 /// 요원 실행 파일을 찾는다: `XWARE_AGENT_EXE` → 우리 실행 파일 옆 → 개발 빌드 자리
