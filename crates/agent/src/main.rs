@@ -5,7 +5,9 @@
 //! ★ 이 파일에는 OS 가 없다 — 윈도우든 우분투든 같은 통로·같은 인증·같은 줄 세우기를 쓴다.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod ops;
 mod platform;
+mod vision;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -34,7 +36,7 @@ fn log(line: &str) {
 /// 손을 쥐고, 이만큼 가만히 있으면 저절로 놓는다. 쥔 동안 다른 세션의 손짓은 `desktop_busy` 로
 /// **누가 쥐었는지와 함께** 돌려보낸다. 사람(사용자)의 손은 막지 못하고 막지도 않는다.
 const LEASE_IDLE: Duration = Duration::from_secs(20);
-const INPUT_OPS: &[&str] = &["move", "click", "scroll", "drag", "type", "key"];
+const INPUT_OPS: &[&str] = &["move", "click", "scroll", "drag", "type", "key", "window_set"];
 
 #[derive(Default)]
 struct Lease(Option<(String, Instant)>);
@@ -71,12 +73,30 @@ fn args<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, OpError> {
     serde_json::from_value(value).map_err(|e| OpError::new("bad_args", e.to_string()))
 }
 
-fn dispatch(desktop: &dyn platform::Desktop, op: &str, a: Value) -> Result<Value, OpError> {
+/// 손짓의 인자에 `target`(장면의 번호)이 있으면 그 한가운데 좌표로 바꿔 넣는다. `prefix` 는 끌기의 도착점(`to`)용
+fn resolve_targets(desktop: &dyn platform::Desktop, store: &ops::SceneStore, a: &mut Value) -> Result<(), OpError> {
+    let Some(m) = a.as_object_mut() else { return Ok(()) };
+    let scene = m.remove("scene").and_then(|v| v.as_u64());
+    for (target_key, x_key, y_key) in [("target", "x", "y"), ("toTarget", "toX", "toY")] {
+        if let Some(n) = m.remove(target_key).and_then(|v| v.as_u64()) {
+            let scene = scene.ok_or_else(|| OpError::new("bad_args", "A target number needs the scene it came from: pass scene too."))?;
+            let (x, y) = ops::resolve_target(desktop, store, scene, n)?;
+            m.insert(x_key.into(), x.into());
+            m.insert(y_key.into(), y.into());
+        }
+    }
+    Ok(())
+}
+
+fn dispatch(desktop: &dyn platform::Desktop, scenes: &Mutex<ops::SceneStore>, op: &str, a: Value) -> Result<Value, OpError> {
     match op {
         "info" => desktop.info(),
         "windows" => desktop.windows(),
-        "screenshot" => desktop.screenshot(args(a)?),
-        "observe" => desktop.observe(args(a)?),
+        "screenshot" => ops::screenshot(desktop, args(a)?),
+        "observe" => ops::observe(desktop, args(a)?),
+        "scene" => ops::scene(desktop, &mut scenes.lock().unwrap_or_else(|p| p.into_inner()), args(a)?),
+        "wait_for" => ops::wait_for(desktop, args(a)?, None),
+        "bench" => desktop.bench(),
         "focus" => desktop.focus(),
         "move" => desktop.pointer_move(args(a)?),
         "click" => desktop.click(args(a)?),
@@ -84,6 +104,7 @@ fn dispatch(desktop: &dyn platform::Desktop, op: &str, a: Value) -> Result<Value
         "drag" => desktop.drag(args(a)?),
         "type" => desktop.type_text(args(a)?),
         "key" => desktop.key(args(a)?),
+        "window_set" => desktop.window_set(args(a)?),
         other => Err(OpError::new("unknown_op", format!("This agent has no operation named {other:?}. It knows: {}.", xware_proto::OPS.join(", ")))),
     }
 }
@@ -113,7 +134,7 @@ struct Config {
 }
 
 /// 한 번의 통화: 걸고, 서로 증명하고, 끊길 때까지 일한다. 끊긴 까닭을 돌려준다
-fn session(config: &Config, lease: &Arc<Mutex<Lease>>, gesture: &Arc<Mutex<()>>) -> Result<(), String> {
+fn session(config: &Config, lease: &Arc<Mutex<Lease>>, gesture: &Arc<Mutex<()>>, scenes: &Arc<Mutex<ops::SceneStore>>) -> Result<(), String> {
     let addr = config.hub.parse().map_err(|e| format!("bad hub address {:?}: {e}", config.hub))?;
     let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(4)).map_err(|e| format!("connect: {e}"))?;
     let _ = stream.set_nodelay(true);
@@ -153,7 +174,7 @@ fn session(config: &Config, lease: &Arc<Mutex<Lease>>, gesture: &Arc<Mutex<()>>)
             }
         };
         // 일마다 스레드 하나: 긴 끌기가 도는 동안에도 다른 세션이 화면을 볼 수 있다
-        let (writer, lease, gesture) = (writer.clone(), lease.clone(), gesture.clone());
+        let (writer, lease, gesture, scenes) = (writer.clone(), lease.clone(), gesture.clone(), scenes.clone());
         std::thread::spawn(move || {
             let started = Instant::now();
             let (id, op, session) = (request.id, request.op.clone(), request.session.clone());
@@ -173,9 +194,37 @@ fn session(config: &Config, lease: &Arc<Mutex<Lease>>, gesture: &Arc<Mutex<()>>)
                     leased.and_then(|()| {
                         // 손짓은 한 번에 하나만 — 두 세션의 누름·뗌이 섞이지 않게
                         let _one = is_input.then(|| gesture.lock().unwrap_or_else(|p| p.into_inner()));
-                        let a = request.args;
-                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| platform::desktop().and_then(|d| dispatch(d.as_ref(), &op, a))))
-                            .unwrap_or_else(|_| Err(OpError::new("internal", "The agent hit an internal error while doing this. Held buttons and keys were released on the way out.")));
+                        let mut a = request.args;
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let d = platform::desktop()?;
+                            let d = d.as_ref();
+                            if !is_input {
+                                return dispatch(d, &scenes, &op, a);
+                            }
+                            //#region 손짓: 번호를 좌표로 → 하기 → 지켜보고 결과를 함께 낸다
+                            resolve_targets(d, &scenes.lock().unwrap_or_else(|p| p.into_inner()), &mut a)?;
+                            let opts = ops::AfterOpts::take(&mut a);
+                            // `until`: 손짓 뒤에 기다릴 조건. 손짓을 **보내기 전에** 모양을 검사한다(틀린 조건 때문에 손짓만 나가지 않게)
+                            let until: Option<xware_proto::WaitArgs> = match a.as_object_mut().and_then(|m| m.remove("until")) {
+                                Some(v) => Some(args(v)?),
+                                None => None,
+                            };
+                            let before = d.window_list();
+                            let mut result = dispatch(d, &scenes, &op, a)?;
+                            if let Some(until) = until {
+                                // 손짓은 이미 나갔다 — 기다림이 실패해도 그 사실을 결과에 싣고 간다
+                                result["until"] = ops::wait_for(d, until, Some(&before)).unwrap_or_else(|e| json!({ "met": false, "error": e.code, "message": e.message }));
+                            }
+                            let mut after = ops::after(d, &mut scenes.lock().unwrap_or_else(|p| p.into_inner()), &opts, &before);
+                            // 그림은 맨 위로 올린다(맥 쪽이 거기서 꺼내 붙인다)
+                            if let Some(data) = after.as_object_mut().and_then(|m| m.remove("data")) {
+                                result["data"] = data;
+                            }
+                            result["after"] = after;
+                            Ok(result)
+                            //#endregion
+                        }))
+                        .unwrap_or_else(|_| Err(OpError::new("internal", "The agent hit an internal error while doing this. Held buttons and keys were released on the way out.")));
                         if is_input {
                             // 끝난 때부터 다시 센다 (긴 끌기 뒤에 곧바로 뺏기지 않게)
                             lease.lock().unwrap().0 = Some((session.clone(), Instant::now()));
@@ -220,11 +269,12 @@ fn main() {
 
     let lease = Arc::new(Mutex::new(Lease::default()));
     let gesture = Arc::new(Mutex::new(()));
+    let scenes = Arc::new(Mutex::new(ops::SceneStore::default()));
     let mut wait = Duration::from_millis(500);
     let mut last_reason = String::new();
     loop {
         let started = Instant::now();
-        let reason = session(&config, &lease, &gesture).err().unwrap_or_default();
+        let reason = session(&config, &lease, &gesture, &scenes).err().unwrap_or_default();
         // 같은 까닭을 줄줄이 적지 않는다(허브가 꺼져 있으면 몇 초마다 같은 줄이 쌓인다)
         if reason != last_reason {
             log(&format!("disconnected reason={reason}"));

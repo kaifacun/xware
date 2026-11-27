@@ -128,6 +128,8 @@ pub struct Rect {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScreenshotArgs {
     pub region: Option<Rect>,
+    /// 창 하나만 찍는다: `"foreground"` 또는 `windows` 가 준 손잡이
+    pub window: Option<Value>,
     pub max_width: Option<u32>,
     pub quality: Option<u8>,
 }
@@ -217,5 +219,52 @@ pub struct ObserveArgs {
 }
 //#endregion
 
+/// 창 하나를 옮기고, 크기를 바꾸고, 내리고, 키우고, 앞으로 가져오고, 닫는다
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowSetArgs {
+    pub window: i64,
+    /// `front` · `move` · `minimize` · `maximize` · `restore` · `close`
+    pub action: String,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub w: Option<i32>,
+    pub h: Option<i32>,
+}
+
+/// 번호 붙은 과녁 목록 — "어디에 무엇이 있고 누르려면 좌표가 무엇인가"
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SceneArgs {
+    pub window: Option<i64>,
+    pub query: Option<String>,
+    pub max_targets: Option<usize>,
+    /// 창 그림 위에 번호를 그려 함께 준다
+    #[serde(default)]
+    pub marks: bool,
+}
+
+/// 요원 안에서 기다린다. 준 조건이 **전부** 참이 될 때까지
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WaitArgs {
+    /// 제목에 이 글이 든 창이 있다
+    pub window: Option<String>,
+    /// 이 이름의 프로세스가 창을 갖고 있다
+    pub process: Option<String>,
+    /// 앞 창(또는 위에서 찾은 창)에 이 글이 든 요소가 있다
+    pub text: Option<String>,
+    /// 위 조건을 뒤집는다: 사라질 때까지
+    #[serde(default)]
+    pub gone: bool,
+    /// 화면이 멎을 때까지
+    #[serde(default)]
+    pub stable: bool,
+    /// 손짓의 `until` 로 쓸 때: 손짓 **전에는 없던** 창이어야 한다(이미 떠 있던 같은 프로그램의 창에 속지 않게)
+    #[serde(default)]
+    pub fresh: bool,
+    pub timeout_ms: Option<u64>,
+}
+
 /// 요원이 아는 일의 이름. 맥 쪽이 이 목록으로 도구를 세운다
-pub const OPS: &[&str] = &["info", "windows", "screenshot", "observe", "focus", "move", "click", "scroll", "drag", "type", "key", "sessions", "release", "session_gone", "shutdown"];
+pub const OPS: &[&str] = &["info", "windows", "screenshot", "observe", "focus", "move", "click", "scroll", "drag", "type", "key", "scene", "wait_for", "window_set", "bench", "sessions", "release", "session_gone", "shutdown"];

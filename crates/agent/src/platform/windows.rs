@@ -6,7 +6,6 @@
 use std::mem::size_of;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use serde_json::{json, Value};
 use windows::core::{BOOL, BSTR, PWSTR};
 use windows::Win32::Foundation::*;
@@ -18,16 +17,17 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use xware_proto::{Button, ClickArgs, DragArgs, KeyArgs, MoveArgs, ObserveArgs, OpError, ScreenshotArgs, ScrollArgs, TypeArgs};
+use xware_proto::{Button, ClickArgs, DragArgs, KeyArgs, MoveArgs, OpError, Rect, ScrollArgs, TypeArgs, WindowSetArgs};
 
-use super::{Desktop, OpResult};
+use super::{win_capture, Desktop, Element, Elements, OpResult, Win};
+use crate::vision::{Frame, Settled};
 
 pub struct WindowsDesktop;
 
 fn err(code: &str, message: impl Into<String>) -> OpError {
     OpError::new(code, message)
 }
-fn win(e: windows::core::Error) -> OpError {
+fn win_err(e: windows::core::Error) -> OpError {
     err("os_error", format!("{e}"))
 }
 
@@ -117,6 +117,14 @@ fn window_json(hwnd: HWND, foreground: HWND) -> Value {
         "minimized": unsafe { IsIconic(hwnd).as_bool() },
         "foreground": hwnd == foreground,
     })
+}
+
+fn win_of(hwnd: HWND) -> Win {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    Win { id: hwnd.0 as isize as i64, title: text_of(hwnd, false), process: process_of(hwnd).1, rect: Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top } }
 }
 
 unsafe extern "system" fn collect_windows(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -315,92 +323,42 @@ fn uia() -> Result<IUIAutomation, OpError> {
     }
 }
 
-/// 초점이 있는 칸에 든 글. 못 읽으면 None. ★ 요원 **안에서** 견주는 데만 쓰고 밖으로 내보내지 않는다
-fn focused_text(automation: &IUIAutomation) -> Option<String> {
-    unsafe {
-        let el = automation.GetFocusedElement().ok()?;
-        if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
-            return None;
-        }
-        if let Ok(p) = el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
-            if let Ok(t) = p.DocumentRange().and_then(|r| r.GetText(-1)) {
-                return Some(t.to_string());
+/// 초점이 있는 칸의 글을 읽는 손잡이. ★ 요원 **안에서** 견주는 데만 쓰고 글을 밖으로 내보내지 않는다
+struct FieldReader {
+    text: Option<IUIAutomationTextPattern>,
+    value: Option<IUIAutomationValuePattern>,
+}
+impl FieldReader {
+    /// 비밀번호 칸이거나 읽을 길이 없으면 None
+    fn focused(automation: &IUIAutomation) -> Option<FieldReader> {
+        unsafe {
+            let el = automation.GetFocusedElement().ok()?;
+            if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
+                return None;
             }
+            let text = el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok();
+            let value = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok();
+            (text.is_some() || value.is_some()).then_some(FieldReader { text, value })
         }
-        el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?.CurrentValue().ok().map(|v| v.to_string())
+    }
+    fn read(&self) -> Option<BSTR> {
+        unsafe {
+            if let Some(t) = &self.text {
+                if let Ok(s) = t.DocumentRange().and_then(|r| r.GetText(-1)) {
+                    return Some(s);
+                }
+            }
+            self.value.as_ref()?.CurrentValue().ok()
+        }
+    }
+    /// UTF-16 단위 수
+    fn len(&self) -> Option<usize> {
+        self.read().map(|s| s.len())
     }
 }
 
 fn bstr(r: windows::core::Result<BSTR>) -> String {
     r.map(|b| b.to_string()).unwrap_or_default()
-}
-//#endregion
-
-//#region 캡처 — GDI (⚠️ GPU 길인 DXGI Desktop Duplication 은 아직 없다)
-struct Bitmap {
-    w: i32,
-    h: i32,
-    /// 위에서 아래로, BGRA
-    bgra: Vec<u8>,
-}
-
-fn capture(x: i32, y: i32, w: i32, h: i32) -> Result<Bitmap, OpError> {
-    unsafe {
-        let screen = GetDC(None);
-        if screen.is_invalid() {
-            return Err(err("capture_failed", "GetDC returned no device context. The session may be locked or have no desktop."));
-        }
-        let mem = CreateCompatibleDC(Some(screen));
-        let bmp = CreateCompatibleBitmap(screen, w, h);
-        let old = SelectObject(mem, bmp.into());
-        let blt = BitBlt(mem, 0, 0, w, h, Some(screen), x, y, SRCCOPY | CAPTUREBLT);
-        let mut info = BITMAPINFO::default();
-        info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() };
-        let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
-        let lines = if blt.is_ok() { GetDIBits(mem, bmp, 0, h as u32, Some(bgra.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS) } else { 0 };
-        SelectObject(mem, old);
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
-        if let Err(e) = blt {
-            return Err(err("capture_failed", format!("BitBlt failed: {e}. The session may be locked, or a secure desktop (UAC) is showing.")));
-        }
-        if lines == 0 {
-            return Err(err("capture_failed", "GetDIBits copied no lines."));
-        }
-        Ok(Bitmap { w, h, bgra })
-    }
-}
-
-/// 넓이 평균으로 줄여 RGB 로 낸다 (가까운 점 뽑기는 작은 글자를 부순다)
-fn downscale_rgb(src: &Bitmap, dw: i32, dh: i32) -> Vec<u8> {
-    let (sw, sh) = (src.w as usize, src.h as usize);
-    let (dw, dh) = (dw as usize, dh as usize);
-    let mut out = vec![0u8; dw * dh * 3];
-    for dy in 0..dh {
-        let y0 = dy * sh / dh;
-        let y1 = (((dy + 1) * sh).div_ceil(dh)).clamp(y0 + 1, sh);
-        for dx in 0..dw {
-            let x0 = dx * sw / dw;
-            let x1 = (((dx + 1) * sw).div_ceil(dw)).clamp(x0 + 1, sw);
-            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
-            for sy in y0..y1 {
-                let row = sy * sw * 4;
-                for sx in x0..x1 {
-                    let p = row + sx * 4;
-                    b += src.bgra[p] as u32;
-                    g += src.bgra[p + 1] as u32;
-                    r += src.bgra[p + 2] as u32;
-                }
-            }
-            let n = ((y1 - y0) * (x1 - x0)) as u32;
-            let o = (dy * dw + dx) * 3;
-            out[o] = (r / n) as u8;
-            out[o + 1] = (g / n) as u8;
-            out[o + 2] = (b / n) as u8;
-        }
-    }
-    out
 }
 //#endregion
 
@@ -427,147 +385,134 @@ impl Desktop for WindowsDesktop {
             },
             "cursor": cursor(),
             "foreground": foreground_json(),
-            "capture": "gdi",
+            "capture": win_capture::eye().backend().0,
         }))
     }
 
     fn windows(&self) -> OpResult {
         let mut list: Vec<HWND> = Vec::new();
         unsafe {
-            EnumWindows(Some(collect_windows), LPARAM(&mut list as *mut _ as isize)).map_err(win)?;
+            EnumWindows(Some(collect_windows), LPARAM(&mut list as *mut _ as isize)).map_err(win_err)?;
         }
         let fg = unsafe { GetForegroundWindow() };
         // EnumWindows 는 앞에서 뒤로(Z 순서) 준다
         Ok(json!({ "windows": list.into_iter().map(|h| window_json(h, fg)).collect::<Vec<_>>(), "order": "front to back" }))
     }
 
-    fn screenshot(&self, args: ScreenshotArgs) -> OpResult {
-        let started = Instant::now();
-        let v = virtual_screen();
-        let (x, y, w, h) = match args.region {
-            Some(r) => {
-                // 화면 밖으로 나간 만큼은 잘라 낸다 — 잘랐으면 돌려주는 region 이 그것을 말한다
-                let x0 = r.x.max(v.x);
-                let y0 = r.y.max(v.y);
-                let x1 = (r.x + r.w).min(v.x + v.w);
-                let y1 = (r.y + r.h).min(v.y + v.h);
-                if x1 <= x0 || y1 <= y0 {
-                    return Err(err("region_off_screen", format!("The region does not overlap the screen, which is x {}..{} and y {}..{}.", v.x, v.x + v.w, v.y, v.y + v.h)));
-                }
-                (x0, y0, x1 - x0, y1 - y0)
-            }
-            None => (v.x, v.y, v.w, v.h),
-        };
-        let bmp = capture(x, y, w, h)?;
-        let captured_ms = started.elapsed().as_millis() as u64;
-        // 영역을 찍을 때는 기본으로 줄이지 않는다 — 작은 글자를 읽으려고 찍는 것이다
-        let max_width = args.max_width.unwrap_or(if args.region.is_some() { w as u32 } else { 1280 }).clamp(64, 8192) as i32;
-        let (iw, ih) = if w > max_width { (max_width, ((h as i64 * max_width as i64) / w as i64).max(1) as i32) } else { (w, h) };
-        let rgb = downscale_rgb(&bmp, iw, ih);
-        let mut jpeg = Vec::new();
-        jpeg_encoder::Encoder::new(&mut jpeg, args.quality.unwrap_or(72).clamp(20, 95))
-            .encode(&rgb, iw as u16, ih as u16, jpeg_encoder::ColorType::Rgb)
-            .map_err(|e| err("encode_failed", format!("{e}")))?;
-        Ok(json!({
-            "region": { "x": x, "y": y, "w": w, "h": h },
-            "image": { "w": iw, "h": ih, "mimeType": "image/jpeg", "bytes": jpeg.len() },
-            // 그림에서 읽은 점 (ix, iy) 의 화면 좌표 = region.x + ix * 이 값
-            "screenPxPerImagePx": w as f64 / iw as f64,
-            "cursor": cursor(),
-            "captureMs": captured_ms,
-            "elapsedMs": started.elapsed().as_millis() as u64,
-            "data": base64::engine::general_purpose::STANDARD.encode(&jpeg),
-        }))
+    //#region 눈
+    fn screen_rect(&self) -> Rect {
+        win_capture::virtual_screen()
     }
 
-    fn observe(&self, args: ObserveArgs) -> OpResult {
-        let started = Instant::now();
-        let automation = uia()?;
-        let fg = unsafe { GetForegroundWindow() };
-        let hwnd = match args.window {
+    fn grab(&self, r: Rect) -> Result<Frame, OpError> {
+        win_capture::eye().grab(r)
+    }
+
+    fn settle(&self, quiet_ms: u64, max_ms: u64) -> Settled {
+        win_capture::eye().settle(quiet_ms, max_ms)
+    }
+
+    fn capture_backend(&self) -> (String, Option<String>) {
+        win_capture::eye().backend()
+    }
+
+    fn window(&self, id: Option<i64>) -> Option<Win> {
+        let hwnd = match id {
             Some(h) => HWND(h as isize as *mut _),
-            None => fg,
+            None => unsafe { GetForegroundWindow() },
         };
         if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
-            return Err(err("window_gone", "There is no such window. Call windows for the current list."));
+            return None;
         }
-        let max = args.max_elements.unwrap_or(200).clamp(1, 2000);
-        let words: Vec<String> = args.query.as_deref().unwrap_or("").split_whitespace().map(|w| w.to_lowercase()).collect();
+        Some(win_of(hwnd))
+    }
+
+    fn window_list(&self) -> Vec<Win> {
+        let mut list: Vec<HWND> = Vec::new();
+        unsafe {
+            let _ = EnumWindows(Some(collect_windows), LPARAM(&mut list as *mut _ as isize));
+        }
+        list.into_iter().map(win_of).collect()
+    }
+
+    fn elements(&self, window: Option<i64>) -> Result<Elements, OpError> {
+        let automation = uia()?;
+        let win = self.window(window).ok_or_else(|| err("window_gone", "There is no such window. Call windows for the current list."))?;
+        let hwnd = HWND(win.id as isize as *mut _);
         unsafe {
             let root = automation.ElementFromHandle(hwnd).map_err(|e| err("uia_failed", format!("ElementFromHandle: {e}")))?;
             // 속성을 한 번의 프로세스 간 호출로 묶어 온다 — 마디마다 따로 물으면 창 하나에 초가 든다
-            let cache = automation.CreateCacheRequest().map_err(win)?;
-            for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsPasswordPropertyId, UIA_AutomationIdPropertyId] {
-                cache.AddProperty(p).map_err(win)?;
+            let cache = automation.CreateCacheRequest().map_err(win_err)?;
+            for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_IsPasswordPropertyId, UIA_AutomationIdPropertyId] {
+                cache.AddProperty(p).map_err(win_err)?;
             }
-            let all = root.FindAllBuildCache(TreeScope_Descendants, &automation.ControlViewCondition().map_err(win)?, &cache).map_err(|e| err("uia_failed", format!("FindAllBuildCache: {e}")))?;
-            let total = all.Length().map_err(win)?;
-            let mut elements = Vec::new();
-            let (mut offscreen, mut unnamed, mut matched) = (0u32, 0u32, 0u32);
+            let all = root.FindAllBuildCache(TreeScope_Descendants, &automation.ControlViewCondition().map_err(win_err)?, &cache).map_err(|e| err("uia_failed", format!("FindAllBuildCache: {e}")))?;
+            let total = all.Length().map_err(win_err)?;
+            let mut items = Vec::with_capacity(total as usize);
             for i in 0..total {
                 let Ok(el) = all.GetElement(i) else { continue };
                 let r = el.CachedBoundingRectangle().unwrap_or_default();
                 let (w, h) = (r.right - r.left, r.bottom - r.top);
-                let off = el.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) || w <= 0 || h <= 0;
-                if off && !args.offscreen {
-                    offscreen += 1;
-                    continue;
-                }
-                let role = role_name(el.CachedControlType().map(|c| c.0).unwrap_or(0));
-                let name = bstr(el.CachedName());
-                // 이름 없는 틀(pane·group)은 소음이다 — 수만 센다
-                if name.is_empty() && matches!(role, "pane" | "group" | "custom" | "separator" | "thumb" | "unknown" | "image" | "titlebar" | "scrollbar") {
-                    unnamed += 1;
-                    continue;
-                }
-                if !words.is_empty() {
-                    let hay = format!("{role} {}", name.to_lowercase());
-                    if !words.iter().all(|w| hay.contains(w.as_str())) {
-                        continue;
-                    }
-                }
-                matched += 1;
-                if elements.len() >= max {
-                    continue;
-                }
-                let mut e = json!({
-                    "role": role,
-                    "name": name,
-                    "rect": { "x": r.left, "y": r.top, "w": w, "h": h },
-                    // 눌러 볼 한가운데 — 화면 물리 픽셀이라 click 에 그대로 넣는다
-                    "center": { "x": r.left + w / 2, "y": r.top + h / 2 },
+                items.push(Element {
+                    role: role_name(el.CachedControlType().map(|c| c.0).unwrap_or(0)),
+                    name: bstr(el.CachedName()),
+                    rect: Rect { x: r.left, y: r.top, w, h },
+                    disabled: !el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true),
+                    focused: el.CachedHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false),
+                    password: el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false),
+                    offscreen: el.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) || w <= 0 || h <= 0,
+                    id: bstr(el.CachedAutomationId()),
                 });
-                let m = e.as_object_mut().unwrap();
-                if !el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true) {
-                    m.insert("disabled".into(), true.into());
-                }
-                if el.CachedHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false) {
-                    m.insert("focused".into(), true.into());
-                }
-                if el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
-                    m.insert("password".into(), true.into());
-                }
-                if off {
-                    m.insert("offscreen".into(), true.into());
-                }
-                let id = bstr(el.CachedAutomationId());
-                if !id.is_empty() {
-                    m.insert("id".into(), id.into());
-                }
-                elements.push(e);
             }
-            Ok(json!({
-                "window": window_json(hwnd, fg),
-                "elements": elements,
-                "counts": { "nodes": total, "listed": elements.len(), "matched": matched, "offscreenSkipped": offscreen, "unnamedSkipped": unnamed },
-                "truncated": (matched as usize) > elements.len(),
-                // ★ 재었다(2026-11-27): Chromium·Electron 은 누가 처음 물은 **뒤에야** 나무를 짓는다.
-                //   그래서 이 값은 지금 이 순간의 스냅샷이고, 처음 읽은 것은 덜 찼을 수 있다.
-                "snapshot": "A listing taken at this instant. Chromium and Electron windows build their tree only after the first query, so a first observe of such a window can be incomplete: observe again if what you see on screen is missing.",
-                "elapsedMs": started.elapsed().as_millis() as u64,
-            }))
+            Ok(Elements { window: win, nodes: total as u32, items })
         }
     }
+
+    fn bench(&self) -> OpResult {
+        let screen = win_capture::virtual_screen();
+        let time = |f: &mut dyn FnMut()| {
+            let t = Instant::now();
+            f();
+            t.elapsed().as_micros() as f64 / 1000.0
+        };
+        let (backend, why_not) = win_capture::eye().backend();
+        // 첫 장은 길을 세우는 값이 섞이므로 버린다
+        let _ = win_capture::eye().grab(screen);
+        let eye: Vec<f64> = (0..5).map(|_| time(&mut || { let _ = win_capture::eye().grab(screen); })).collect();
+        let gdi: Vec<f64> = (0..3).map(|_| time(&mut || { let _ = win_capture::gdi_grab(screen); })).collect();
+        let small = Rect { x: screen.x, y: screen.y, w: 400.min(screen.w), h: 300.min(screen.h) };
+        let gdi_small: Vec<f64> = (0..3).map(|_| time(&mut || { let _ = win_capture::gdi_grab(small); })).collect();
+        let frame = win_capture::gdi_grab(screen)?;
+        let other = win_capture::gdi_grab(screen)?;
+        let w = 1280.min(frame.w);
+        let h = (frame.h as i64 * w as i64 / frame.w as i64) as i32;
+        let mut rgb = Vec::new();
+        let downscale = time(&mut || rgb = crate::vision::to_rgb(&frame, w, h));
+        let mut bytes = 0;
+        let encode = time(&mut || {
+            let mut out = Vec::new();
+            let _ = jpeg_encoder::Encoder::new(&mut out, 72).encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb);
+            bytes = out.len();
+        });
+        let diff = time(&mut || { let _ = crate::vision::diff_tiles(&frame, &other); });
+        Ok(json!({
+            "screen": { "w": screen.w, "h": screen.h },
+            "agentArch": std::env::consts::ARCH,
+            "backend": backend,
+            "fasterBackendUnavailableBecause": why_not,
+            "ms": {
+                "grabFullThroughBackend": eye,
+                "grabFullGdi": gdi,
+                "grabFullGdiWithCaptureBlt": win_capture::gdi_grab_captureblt_ms(screen),
+                "grab400x300Gdi": gdi_small,
+                "downscaleTo1280": downscale,
+                "jpegEncode1280": encode,
+                "diffTwoFullFrames": diff,
+            },
+            "jpegBytes": bytes,
+        }))
+    }
+    //#endregion
 
     fn focus(&self) -> OpResult {
         let automation = uia()?;
@@ -698,12 +643,52 @@ impl Desktop for WindowsDesktop {
         let started = Instant::now();
         let focus = self.focus().unwrap_or(Value::Null);
         let automation = uia().ok();
-        let length_before = automation.as_ref().and_then(focused_text).map(|t| t.encode_utf16().count());
+        let reader = automation.as_ref().and_then(FieldReader::focused);
+        let length_before = reader.as_ref().and_then(|r| r.len());
         // ★ 실측(2026-11-27): 쉼 2ms 로 누름·뗌을 한 묶음에 보내니 `sent == expected` 인데도 메모장이
         //   글자를 흘리고 뒤섞었다("Ware 요원이" 가 사라지고 "123" 이 줄표가 되었다). 보낸 수는 증명이 아니다.
         let pause = Duration::from_millis(args.delay_ms.unwrap_or(8).min(200));
         let (mut sent, mut expected) = (0u32, 0u32);
         let mut units_typed = 0usize;
+        //#region 받는 쪽이 따라오게 한다 — 쉼을 늘리지 않고 **들어갔는지 읽어 보고** 다음 글자로 간다
+        // ★ 실측(2026-11-27): 갓 뜬 메모장에 곧바로 치면 5번에 4번 글이 깨졌다. 글자가 빠지는 것이 아니라
+        //   **다른 글자로 바뀐다**(" XYZ 456 한글 tes" 가 공백과 t 로). 맞춤법 검사가 도는 순간부터 그랬다 —
+        //   받는 창이 바빠 글쇠를 늦게 풀 때 유니코드 글쇠가 엉뚱한 글자로 풀리는 것으로 **보인다**(까닭은 확정하지 못했다).
+        //   · 프로그램이 입력을 기다릴 때까지 기다리는 것(WaitForInputIdle)과 창에 빈 메시지를 보내 한 바퀴 돌게 하는 것은
+        //     **듣지 않았다**(6번에 1번 온전 — 고치기 전과 같다).
+        //   · 그래서 칸을 읽을 수 있으면 글자마다 **칸의 길이가 늘었는지 본 뒤에** 다음 글자를 보낸다.
+        //     읽을 수 없는 칸(비밀번호·커스텀 드로잉)에서는 이 길이 없어 쉼(`delayMs`)에만 기댄다.
+        let mut confirmed_len = length_before;
+        let mut paced = 0u32;
+        let mut pace_timeouts = 0u32;
+        // 돌려주는 값: 칸에서 확인하며 가고 있는가
+        let mut wait_for_units = |units: usize| -> bool {
+            let (Some(r), Some(have)) = (reader.as_ref(), confirmed_len) else { return false };
+            let want = have + units;
+            let t = Instant::now();
+            loop {
+                match r.len() {
+                    // 선택된 글을 덮어 치면 길이가 줄 수도 있다 — 그때는 지금 길이를 새 기준으로 삼는다
+                    Some(n) if n >= want => {
+                        confirmed_len = Some(n);
+                        paced += 1;
+                        return true;
+                    }
+                    Some(n) if t.elapsed() > Duration::from_millis(250) => {
+                        confirmed_len = Some(n);
+                        pace_timeouts += 1;
+                        return true;
+                    }
+                    None => {
+                        confirmed_len = None;
+                        return false;
+                    }
+                    _ => std::thread::sleep(Duration::from_millis(2)),
+                }
+            }
+        };
+        //#endregion
+        let mut reading = false;
         for ch in args.text.replace("\r\n", "\n").chars() {
             if ch == '\n' {
                 // ★ 줄바꿈은 **Enter 글쇠**다. 한 줄 칸에서는 제출이 될 수 있다
@@ -726,11 +711,15 @@ impl Desktop for WindowsDesktop {
                     expected += 2;
                     units_typed += 1;
                 }
+                reading = wait_for_units(ch.len_utf16());
             }
-            std::thread::sleep(pause);
+            // 칸에서 확인하며 가는 동안에는 따로 쉬지 않는다 — 확인이 곧 속도 조절이다
+            if !reading {
+                std::thread::sleep(pause);
+            }
         }
         std::thread::sleep(Duration::from_millis(120));
-        let text_after = automation.as_ref().and_then(focused_text);
+        let text_after = reader.as_ref().and_then(|r| r.read()).map(|b| b.to_string());
         let length_after = text_after.as_ref().map(|t| t.encode_utf16().count());
         // ★ 길이는 증명이 아니다: 깨진 그 실행도 길이는 47 로 **맞았다**(글자가 빠진 것이 아니라 바뀌었다).
         //   그래서 칸의 글에 친 글이 그대로 들어 있는지를 요원 안에서 견주어 참·거짓만 낸다.
@@ -745,6 +734,10 @@ impl Desktop for WindowsDesktop {
             // ★ 들어갔는지는 보낸 수가 아니라 **칸의 길이**로 본다(UTF-16 단위). null 은 못 읽었다는 뜻이다.
             //   lengthAfter - lengthBefore 가 typedUnits 와 다르면 글자가 흘렀거나, 선택된 글을 덮었거나, 앱이 자동으로 고친 것이다
             "typedUnits": units_typed,
+            // 글자마다 칸의 길이가 늘기를 기다렸는가: paced = 그렇게 확인한 글자 수, paceTimeouts = 250ms 안에 늘지 않은 글자 수.
+            // 둘 다 0 이면 칸을 읽을 수 없어 쉼에만 기댔다
+            "paced": paced,
+            "paceTimeouts": pace_timeouts,
             "lengthBefore": length_before,
             "lengthAfter": length_after,
             // true = 칸에 친 글이 그대로 있다. false = 없다(흘렀거나 바뀌었다). null = 견주지 못했다
@@ -768,5 +761,72 @@ impl Desktop for WindowsDesktop {
         }
         std::thread::sleep(Duration::from_millis(40));
         Ok(json!({ "sent": sent, "expected": 2 * count, "foreground": foreground_json() }))
+    }
+
+    fn window_set(&self, args: WindowSetArgs) -> OpResult {
+        let hwnd = HWND(args.window as isize as *mut _);
+        if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            return Err(err("window_gone", "There is no such window. Call windows for the current list."));
+        }
+        let mut note: Option<&str> = None;
+        unsafe {
+            match args.action.as_str() {
+                "front" => {
+                    if IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    let _ = SetForegroundWindow(hwnd);
+                    if GetForegroundWindow() != hwnd {
+                        // 윈도우는 입력을 받지 않은 프로세스가 앞 창을 바꾸는 것을 막는다. Alt 를 한 번 누르면
+                        // 우리가 "방금 입력을 받은" 쪽이 되어 풀린다(널리 쓰이는 길). 재어서 결과를 말한다
+                        send(&[vk_event(VK_MENU, false, false)]);
+                        let _ = SetForegroundWindow(hwnd);
+                        send(&[vk_event(VK_MENU, false, true)]);
+                        std::thread::sleep(Duration::from_millis(60));
+                    }
+                }
+                "move" => {
+                    // 내려가 있거나 화면을 가득 채운 창은 먼저 보통 크기로 되돌려야 자리와 크기가 먹는다
+                    if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                        std::thread::sleep(Duration::from_millis(80));
+                    }
+                    let mut r = RECT::default();
+                    let _ = GetWindowRect(hwnd, &mut r);
+                    let (x, y) = (args.x.unwrap_or(r.left), args.y.unwrap_or(r.top));
+                    let (w, h) = (args.w.unwrap_or(r.right - r.left), args.h.unwrap_or(r.bottom - r.top));
+                    SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE).map_err(|e| err("window_refused", format!("Windows refused to move that window: {e}. A window that runs as administrator cannot be moved by a normal-privilege agent.")))?;
+                }
+                "minimize" => {
+                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                }
+                "maximize" => {
+                    let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+                }
+                "restore" => {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                "close" => {
+                    // 닫기 단추를 누른 것과 같다 — 앱이 "저장할까요" 를 물을 수 있고, 그러면 창은 남는다
+                    PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| err("window_refused", format!("{e}")))?;
+                    note = Some("A close request was sent, as if the close button were clicked. The app may ask to save first, in which case the window is still there: read after.");
+                }
+                other => return Err(err("bad_args", format!("Unknown action {other:?}. Use front, move, minimize, maximize, restore or close."))),
+            }
+            std::thread::sleep(Duration::from_millis(120));
+            let fg = GetForegroundWindow();
+            let exists = IsWindow(Some(hwnd)).as_bool();
+            let mut out = json!({
+                "action": args.action,
+                "exists": exists,
+                // 한 뒤에 **재어 본** 모양이다 — 청한 값이 아니다(창마다 최소 크기가 있고, 보이지 않는 테두리가 붙는다)
+                "window": if exists { window_json(hwnd, fg) } else { Value::Null },
+                "maximized": exists && IsZoomed(hwnd).as_bool(),
+            });
+            if let Some(n) = note {
+                out["note"] = n.into();
+            }
+            Ok(out)
+        }
     }
 }

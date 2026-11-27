@@ -35,9 +35,18 @@ Why the agent dials out instead of listening: measured on a stock setup, a liste
 
 ## Tools
 
-**Desktop** (through the agent, tens to hundreds of ms): `desktop_info` `windows` `screenshot` `observe` `focus` `click` `hover` `scroll` `drag` `type_text` `press_key` `sessions` `release`
+**Desktop** (through the agent, tens to hundreds of ms): `desktop_info` `windows` `scene` `screenshot` `observe` `wait_for` `focus` `click` `hover` `scroll` `drag` `type_text` `press_key` `window_set` `agent_bench` `sessions` `release`
 
 **Host** (through vmrun, seconds): `host_status` `vm_state` `vm_start` `vm_stop` `vm_suspend` `vm_screenshot` `snapshot_list` `snapshot_create` `snapshot_revert` `snapshot_delete` `agent_install`
+
+Built so that a model needs **one turn per step**:
+
+- **`scene` numbers what can be clicked.** Models read pictures well but estimate coordinates badly, so the agent returns the clickable controls of a window as numbered targets with exact screen coordinates (optionally drawn on the picture), and `click` takes a number.
+- **Every gesture reports what it caused.** The agent watches the screen until it settles and returns what changed, which windows opened or closed and what is in front — in the same result. `see` adds a crop of the change, `targets` the next scene, `until` waits for the window or text the gesture is supposed to bring about.
+- **No fixed sleeps.** `wait_for` runs inside the guest and returns the moment its condition holds.
+- **GPU capture when available** (DXGI Desktop Duplication, 24–66 ms for a full 2152×1352 frame under emulation), GDI otherwise; `agent_bench` says which and why.
+
+Measured with these tools only, no screenshots: open Notepad, write, Save As, close — 6 calls, 9.3 s. Tile three windows and minimize two — 6 calls, 3.1 s.
 
 Design rules the tools follow:
 
@@ -89,7 +98,7 @@ XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
 - The agent runs as a normal user, so it cannot see or click a UAC prompt or the lock screen (they live on the secure desktop), and input it sends to windows running as administrator may be dropped (not measured). The host has a second route that does reach the secure desktop — VMware's `vmcli MKS` captured a UAC prompt and answered it from outside the VM — but it is not wrapped as a tool yet.
 - Only tested at 100% display scale, on one monitor, with one VM.
 - `vmrun` takes passwords as command-line arguments, so they are visible in `ps` on the Mac while a call runs.
-- Not implemented: Linux guests, GPU capture, screen recording, OCR, clipboard, file transfer, autostart verification.
+- Not implemented: Linux guests, screen recording, OCR, clipboard, file transfer, autostart verification.
 - There is no status/installer app yet. An Electron prototype existed in the first commit and was removed; a Rust (Tauri) app is planned.
 
 ## License
