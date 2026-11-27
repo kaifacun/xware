@@ -99,7 +99,9 @@ VMware Fusion 에 `vmrun` 말고 `vmcli` 가 있다(`/Applications/VMware Fusion
 2. **잠금(자리 비움)** — 재부팅보다 흔하다. `vm_login` 이 6.5초에 푼다.
 3. **재부팅됐을 때** — `vm_login` 으로 로그인(27~30초), 자동 실행된 에이전트가 허브에 붙는다. `doctor {fix}` 가 이 순서를 대신 해 준다.
 4. **비밀번호가 남는 곳** — 도구 인자·결과·로그에는 없다. 키 코드가 `vmcli sendKeyEvent` 인자로 한 글자씩 전달되어 실행 중 `ps` 에는 보인다(`vmrun -gp` 와 같은 수준). **vmcli 의 stdin 은 VM 암호화 비밀번호용이라 키 입력에 쓸 수 없고, 인자 외의 다른 경로는 없다(도움말·실측 확인).**
-5. 게스트의 Windows Update 를 미루는 설정은 하지 않았다(측정하지 않음).
+5. 게스트의 Windows Update 를 미루는 설정은 하지 않았다(측정하지 않음). 우선순위 낮음: 재부팅은 28초 안팎의 끊김일 뿐 치명적이지 않고, 이것은 그 빈도를 줄이는 일이다.
+6. `host_keys_lost` 표시는 **X Ware 가 재개시킨 경우에만** 선다. 사람이 Fusion 창에서 재개한 경우는 알 수 없다 — `vm_key`·`vm_type` 은 그때 조용히 사라지고(스크린샷으로 확인해야 한다), `vm_login` 은 결과를 측정하므로 `signedIn: false` 로 드러난다.
+7. `vmrun start … gui` 가 거절되는 원인은 모른다. 쫓지 않는다(창 없이 실행되는 것으로 충분하다).
 
 ## 받아들이기 시험 — 크롬 설치 (2026-11-27, 도구만으로)
 Win+R → `msedge https://www.google.com/chrome/` → [Download Chrome] 클릭 → 내려받기 패널의 [Open file] 클릭 →
@@ -239,7 +241,7 @@ UAC 창(`vmcli` 로 Yes) → 설치 → 크롬이 떠서 「Sign in to Chrome」
 | 로그인 상태에서 `vm_login` | `not_at_sign_in` 으로 거절, 입력 없음(확인) |
 | 로그인 직후 전체 화면 안내 | 두 번째 재부팅 뒤 Windows 가 「Protect your files by backing up your PC」 전체 화면을 띄워 데스크톱과 시작 프로그램(에이전트 포함)을 막았다. 에이전트가 없으므로 호스트 스크린샷 + `vm_key`(tab / shift+tab / enter)로 「Opt out」→「Skip for now」를 선택해 넘겼고, 그 뒤 에이전트가 자동 시작되어 연결됐다. `vm_login` 결과가 이 경우를 안내한다 |
 | 재부팅 → 로그인 → 에이전트 연결 | 다섯 번 측정: 29.8초 · (안내 화면에 막힘) · 27.7초 · 28.3초 · 27.0초 |
-| 로그인 직후 안내 끄기 | `agent_install {autostart}` 가 `HKCU\\…\\UserProfileEngagement\\ScoobeSystemSettingEnabled = 0` 도 넣는다. 넣은 뒤 재부팅 두 번은 안내 없이 바로 연결됐다. ⚠️ 그 안내는 이미 한 번 「Skip for now」로 넘긴 뒤라, 두 번 깨끗했던 것이 이 설정 덕인지는 **가릴 수 없다**. 다시 뜨면 `vm_login` 결과의 안내대로 `vm_key` 로 넘긴다(자동 판정은 넣지 않았다) |
+| 로그인 직후 안내 끄기 | `agent_install {autostart}` 가 `HKCU\\…\\UserProfileEngagement\\ScoobeSystemSettingEnabled = 0` 도 넣는다. 넣은 뒤 재부팅 두 번은 안내 없이 바로 연결됐다. ⚠️ 그 안내는 이미 한 번 「Skip for now」로 넘긴 뒤라, 두 번 깨끗했던 것이 이 설정 덕인지는 **가릴 수 없다**. 다시 뜨면 `vm_login` 결과의 안내대로 `vm_key` 로 넘긴다(자동 판정은 넣지 않았다). 이 불확실이 문제가 되는 때는 **게스트를 새로 설치하거나 새 사용자 프로필을 만들 때**다(안내가 처음부터 다시 뜬다) — 그때 다시 측정한다. 지금 안내를 되살려 가리지는 않는다 |
 | 허브 지문 | mtime 을 쓰면 앱 번들 안의 복사본이 다른 빌드로 인식되어 두 경로의 서버가 서로의 허브를 내린다 → 파일 내용 해시로 변경. 번들과 `target/release` 의 서버가 같은 허브(pid 동일)를 쓰는 것을 확인 |
 | doctor: VM 이 없는 환경 | 임시 HOME 으로 측정 — VM 만들기 5단계를 안내하고 뒤 항목은 건너뜀으로 표시. Fusion 미설치 분기는 실행해 보지 못했다 |
 | `vmrun start … gui` | Fusion 앱이 꺼져 있을 때도 켜져 있을 때도 "The operation is not supported". 원인 모름. `nogui` 로 대체 |
