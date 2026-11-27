@@ -1,6 +1,6 @@
 //! 맥 쪽에 두는 것들의 자리: `~/Library/Application Support/xware/`
 //!
-//! ★ VM 마다 제 폴더를 갖는다(`vms/<vmx 경로의 해시>/`). VM 이 여럿이어도 요원 토큰·주소가 섞이지 않는다.
+//! ★ VM 마다 제 폴더를 갖는다(`vms/<vmx 경로의 해시>/`). VM 이 여럿이어도 게스트 에이전트 토큰·주소가 섞이지 않는다.
 use std::io::Write;
 use std::path::{Path, PathBuf};
 

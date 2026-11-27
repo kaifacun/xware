@@ -1,4 +1,4 @@
-//! 윈도우용 요원 실행 파일에 아이콘을 넣는다(탐색기·작업 관리자에서 X Ware 로 보이게).
+//! 윈도우용 게스트 에이전트 실행 파일에 아이콘을 넣는다(탐색기·작업 관리자에서 X Ware 로 보이게).
 fn main() {
     println!("cargo:rerun-if-changed=agent.rc");
     println!("cargo:rerun-if-changed=../../assets/icons/icon.ico");

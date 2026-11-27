@@ -1,5 +1,5 @@
 #!/bin/sh
-# X Ware.app 을 묶는다: 상태 앱 + MCP 서버 + 윈도우용 요원을 한 꾸러미에.
+# X Ware.app 을 묶는다: 상태 앱 + MCP 서버 + 윈도우용 게스트 에이전트를 한 꾸러미에.
 # 쓰는 법: scripts/bundle-app.sh   (결과: target/release/bundle/X Ware.app)
 set -e
 cd "$(dirname "$0")/.."

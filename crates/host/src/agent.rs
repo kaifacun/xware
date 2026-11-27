@@ -1,4 +1,4 @@
-//! 세션(MCP 서버·앱)이 허브를 거쳐 요원에게 일을 시키는 쪽.
+//! 세션(MCP 서버·앱)이 허브를 거쳐 게스트 에이전트에게 일을 시키는 쪽.
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -25,7 +25,7 @@ pub struct Hub {
 
 fn dial() -> Option<UnixStream> {
     let s = UnixStream::connect(hub::socket_path()).ok()?;
-    // 허브가 요원을 기다리는 한도(150초)보다 길게
+    // 허브가 게스트 에이전트를 기다리는 한도(150초)보다 길게
     let _ = s.set_read_timeout(Some(Duration::from_secs(170)));
     Some(s)
 }
@@ -89,7 +89,7 @@ impl Hub {
         Err(Fail::new(e.get("code").and_then(|c| c.as_str()).unwrap_or("hub_protocol"), e.get("message").and_then(|m| m.as_str()).unwrap_or("")))
     }
 
-    /// 그 VM 의 요원에게 일을 시킨다
+    /// 그 VM 의 게스트 에이전트에게 일을 시킨다
     pub fn call(&mut self, vmx: &str, session: &str, op: &str, args: Value) -> Res<Value> {
         match self.raw(&store::vm_key(vmx), session, op, args) {
             // 까닭이 여럿이고 허브는 가르지 못한다 — 여기서 아는 만큼 가른다

@@ -122,7 +122,7 @@ pub fn find_words(line: &TextLine, query_lower: &str) -> Option<Rect> {
 }
 //#endregion
 
-//#region 파일 주고받기 — 요원의 줄을 타고 조각으로 (vmrun 보다 빠르고 로그인 계정이 필요 없다)
+//#region 파일 주고받기 — 게스트 에이전트의 줄을 타고 조각으로 (vmrun 보다 빠르고 로그인 계정이 필요 없다)
 pub fn file_write(args: FileWriteArgs) -> Result<Value, OpError> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(args.data.as_bytes()).map_err(|e| err("bad_args", format!("data is not base64: {e}")))?;
     let path = PathBuf::from(&args.path);

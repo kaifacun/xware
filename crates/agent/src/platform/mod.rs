@@ -1,4 +1,4 @@
-//! OS 별 손. 요원의 나머지(통로·인증·규약)는 이 trait 너머를 모른다.
+//! OS 별 손. 게스트 에이전트의 나머지(통로·인증·규약)는 이 trait 너머를 모른다.
 //!
 //! ★ 새 게스트 OS 를 더하는 법: 이 trait 을 구현한 모듈 하나를 더하고 아래 `desktop()` 에 한 줄.
 //!   규약(`xware-proto`)과 맥 쪽은 **손대지 않는다.** 리눅스라면 X11 은 XTest·XGetImage·AT-SPI,
@@ -62,7 +62,7 @@ pub trait Recorder {
 }
 
 pub trait Desktop {
-    /// 요원과 화면의 사정: OS·화면 크기·배율·권한. 좌표 공간을 **재어서** 싣는다
+    /// 게스트 에이전트와 화면의 사정: OS·화면 크기·배율·권한. 좌표 공간을 **재어서** 싣는다
     fn info(&self) -> OpResult;
     fn windows(&self) -> OpResult;
     //#region 눈 — 날것만 낸다. 줄이기·견주기·번호 붙이기는 OS 와 무관한 `ops` 가 한다

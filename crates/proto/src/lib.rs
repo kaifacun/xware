@@ -1,13 +1,13 @@
-//! 맥 쪽과 게스트 요원 사이의 규약.
+//! 맥 쪽과 게스트 에이전트 사이의 규약.
 //!
 //! ★ 이 크레이트에는 **윈도우도 리눅스도 없다.** 게스트가 무엇이든 같은 말로 묻고 답한다 —
-//!   요원의 OS 별 손(`xware-agent` 의 `platform`)만 갈아 끼우면 우분투도 같은 도구로 몬다.
+//!   게스트 에이전트의 OS 별 손(`xware-agent` 의 `platform`)만 갈아 끼우면 우분투도 같은 도구로 몬다.
 //!
-//! 통로: **요원이 맥의 허브로 전화를 건다**(TCP, NDJSON — 한 줄에 JSON 하나).
+//! 통로: **게스트 에이전트가 맥의 허브로 전화를 건다**(TCP, NDJSON — 한 줄에 JSON 하나).
 //!   재어서 정했다(2026-11-27): 맥→게스트는 윈도우 방화벽의 승인 창과 맥의 「로컬 네트워크」 권한
 //!   둘에 막혔고, 게스트→맥은 아무 승인 없이 통했다.
 //!
-//! 인증은 **서로** 한다(`auth`): 요원은 제가 건 상대가 토큰을 쥔 허브임을 확인하기 전에는
+//! 인증은 **서로** 한다(`auth`): 게스트 에이전트는 제가 건 상대가 토큰을 쥔 허브임을 확인하기 전에는
 //!   어떤 일도 받지 않고, 토큰 자체는 줄 위에 실리지 않는다(HMAC 도전-응답).
 //!
 //! ★ 좌표 공간은 **하나**다: 게스트 화면의 **물리 픽셀**, 원점은 가상 화면의 왼쪽 위가 아니라
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const PROTOCOL_VERSION: u32 = 1;
-/// 허브가 요원의 전화를 받는 포트 (맥 쪽)
+/// 허브가 게스트 에이전트의 전화를 받는 포트 (맥 쪽)
 pub const HUB_PORT: u16 = 47810;
 /// 한 줄의 최대 길이 (요청). 응답은 그림을 실으므로 제한하지 않는다
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -307,7 +307,7 @@ pub struct FileListArgs {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordArgs {
-    /// 게스트 안의 파일 경로(.mp4). 비우면 요원 폴더 아래에 이름을 지어 쓴다
+    /// 게스트 안의 파일 경로(.mp4). 비우면 게스트 에이전트 폴더 아래에 이름을 지어 쓴다
     pub path: Option<String>,
     pub region: Option<Rect>,
     pub fps: Option<u32>,
@@ -315,7 +315,7 @@ pub struct RecordArgs {
     pub max_width: Option<i32>,
 }
 
-/// 요원 안에서 기다린다. 준 조건이 **전부** 참이 될 때까지
+/// 게스트 에이전트 안에서 기다린다. 준 조건이 **전부** 참이 될 때까지
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WaitArgs {
@@ -337,5 +337,5 @@ pub struct WaitArgs {
     pub timeout_ms: Option<u64>,
 }
 
-/// 요원이 아는 일의 이름. 맥 쪽이 이 목록으로 도구를 세운다
+/// 게스트 에이전트가 아는 일의 이름. 맥 쪽이 이 목록으로 도구를 세운다
 pub const OPS: &[&str] = &["info", "windows", "screenshot", "observe", "focus", "move", "click", "scroll", "drag", "type", "key", "scene", "wait_for", "window_set", "bench", "read_text", "clipboard_get", "clipboard_set", "launch", "file_write", "file_read", "file_list", "record_start", "record_stop", "record_status", "sessions", "release", "session_gone", "shutdown"];

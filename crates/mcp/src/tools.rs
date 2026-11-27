@@ -54,7 +54,7 @@ fn modifiers() -> Value {
 fn button() -> Value {
     json!({ "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" } })
 }
-/// 손짓 뒤에 요원이 화면을 지켜보고 결과를 함께 내는 것에 대한 인자 (모든 손짓 공통)
+/// 손짓 뒤에 게스트 에이전트가 화면을 지켜보고 결과를 함께 내는 것에 대한 인자 (모든 손짓 공통)
 fn after_props() -> Value {
     json!({
         "see": { "type": "boolean", "default": false, "description": "Attach a picture of what changed on screen after the gesture (a crop around the change; the foreground window when most of the screen changed; no picture when nothing changed)." },
@@ -172,7 +172,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "sessions", title: "Who is connected", description: "List the sessions connected to this guest's agent, which one you are, and which one is driving the mouse and keyboard right now (with how long it has been idle). A session takes the wheel by sending a gesture and loses it after 20 seconds without one.", schema: || schema(json!({}), &[]) },
     Tool { name: "release", title: "Let go of the mouse and keyboard", description: "Give up the mouse and keyboard so another session can use them at once instead of waiting 20 seconds. released false means you were not the one driving.", schema: || schema(json!({}), &[]) },
     //#endregion
-    //#region 요원 심기
+    //#region 에이전트 설치
     Tool {
         name: "agent_install",
         title: "Install or update the guest agent",
@@ -208,7 +208,7 @@ pub fn exists(name: &str) -> bool {
 }
 
 //#region 처리기
-/// 요원에게 넘길 인자: `vm` 은 맥 쪽 것이라 뺀다
+/// 게스트 에이전트에게 넘길 인자: `vm` 은 맥 쪽 것이라 뺀다
 fn without_vm(mut args: Value) -> Value {
     if let Some(m) = args.as_object_mut() {
         m.remove("vm");
@@ -250,7 +250,7 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
     const POWER: Duration = Duration::from_secs(180);
     const SNAPSHOT: Duration = Duration::from_secs(300);
     match name {
-        //#region 요원으로 가는 것
+        //#region 게스트 에이전트로 가는 것
         "desktop_info" | "windows" | "screenshot" | "observe" | "scene" | "wait_for" | "agent_bench" | "read_text" | "clipboard_get" | "clipboard_set" | "launch" | "file_list" | "record_start" | "record_stop" | "record_status" | "focus" | "click" | "hover" | "scroll" | "drag" | "type_text" | "press_key" | "window_set" | "sessions" | "release" => {
             let vm = resolve(&args)?;
             let op = match name {
@@ -262,7 +262,7 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
                 other => other,
             };
             let mut result = match server.agent_call(&vm.vmx, op, without_vm(args.clone())) {
-                // ★ 요원이 못 보는 화면(UAC 보안 바탕화면·잠금 화면)이거나 요원이 없을 때: 「보기」는 바깥에서 찍어서라도 답한다.
+                // ★ 게스트 에이전트가 못 보는 화면(UAC 보안 바탕화면·잠금 화면)이거나 게스트 에이전트가 없을 때: 「보기」는 바깥에서 찍어서라도 답한다.
                 //   모델이 무엇이 떠 있는지 **보고** 답하게 하려는 것이다 — 보지 않고 Yes 를 누르지 않는다
                 Err(e) if name == "screenshot" && matches!(e.code.as_str(), "capture_failed" | "agent_not_connected" | "agent_not_installed") => {
                     let mut out = host_shot(&vm.vmx, args.get("maxWidth").and_then(|v| v.as_u64()).unwrap_or(1280)).map_err(|h| Fail::new(&e.code, format!("{} The host capture failed too: {}", e.message, h.message)))?;
@@ -279,7 +279,7 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
                 }
                 r => r?,
             };
-            // 요원이 그림을 실었으면(스크린샷·번호 그린 장면·손짓 뒤의 조각) 꺼내어 그림으로 붙인다
+            // 게스트 에이전트가 그림을 실었으면(스크린샷·번호 그린 장면·손짓 뒤의 조각) 꺼내어 그림으로 붙인다
             let image = result.as_object_mut().and_then(|m| m.remove("data")).and_then(|d| d.as_str().map(|s| ("image/jpeg".to_string(), s.to_string())));
             if name == "screenshot" && image.is_none() {
                 return Err(Fail::new("agent_protocol", "The agent returned a screenshot without image data."));
@@ -290,13 +290,13 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
 
         "agent_install" => install(server, &args),
 
-        //#region 파일 주고받기 — 요원의 줄을 타고 조각으로
+        //#region 파일 주고받기 — 게스트 에이전트의 줄을 타고 조각으로
         "file_put" => {
             let vm = resolve(&args)?;
             let (host, guest) = (str_arg(&args, "hostPath")?, str_arg(&args, "guestPath")?);
             let bytes = std::fs::read(host).map_err(|e| Fail::new("host_file_failed", format!("reading {host} on the Mac: {e}")))?;
             let started = std::time::Instant::now();
-            // 요원이 받는 한 줄은 1MiB 까지다 — base64 로 부풀어도 넘지 않는 크기로 자른다
+            // 게스트 에이전트가 받는 한 줄은 1MiB 까지다 — base64 로 부풀어도 넘지 않는 크기로 자른다
             const CHUNK: usize = 512 * 1024;
             let mut size = 0;
             let mut chunks = bytes.chunks(CHUNK).peekable();
@@ -357,7 +357,7 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
             }
             out.insert("credentials".into(), json!({ "guest": c.guest_source, "encryption": c.encryption_source }));
             out.insert("session".into(), server.session.clone().into());
-            // 허브가 지금 쥐고 있는 요원 연결들 — vm 은 위 vmKey 와 맞댄다
+            // 허브가 지금 쥐고 있는 게스트 에이전트 연결들 — vm 은 위 vmKey 와 맞댄다
             match server.hub().and_then(|h| h.info()) {
                 Ok(info) => out.insert("hub".into(), info),
                 Err(e) => out.insert("hubUnknown".into(), format!("{}: {}", e.code, e.message).into()),
@@ -526,7 +526,7 @@ fn login(server: &mut Server, args: &Value) -> Res<Output> {
     mks::key(&vm.vmx, 40, 0)?;
     let typed_ms = started.elapsed().as_millis() as u64;
 
-    // 들어갔는가를 잰다: 요원이 걸어 오거나, 바탕화면(explorer)이 뜨고 LogonUI 가 사라지거나
+    // 들어갔는가를 잰다: 게스트 에이전트가 걸어 오거나, 바탕화면(explorer)이 뜨고 LogonUI 가 사라지거나
     let wait = Duration::from_millis(args.get("waitForAgentMs").and_then(|v| v.as_u64()).unwrap_or(45_000).min(120_000));
     let (mut signed_in, mut connected) = (None, false);
     loop {
@@ -567,8 +567,8 @@ fn login(server: &mut Server, args: &Value) -> Res<Output> {
 }
 //#endregion
 
-//#region 요원 심기 — vmrun 으로 파일 넷을 넣고 바탕화면에서 띄운다
-/// 요원 실행 파일을 찾는다: `XWARE_AGENT_EXE` → 우리 실행 파일 옆 → 개발 빌드 자리
+//#region 에이전트 설치 — vmrun 으로 파일 넷을 넣고 바탕화면에서 띄운다
+/// 게스트 에이전트 실행 파일을 찾는다: `XWARE_AGENT_EXE` → 우리 실행 파일 옆 → 개발 빌드 자리
 fn agent_exe() -> Res<std::path::PathBuf> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(p) = std::env::var("XWARE_AGENT_EXE") {
@@ -602,7 +602,7 @@ fn install(server: &mut Server, args: &Value) -> Res<Output> {
     let ip = step("guest ip", fusion::vmrun(&["getGuestIPAddress", &vm.vmx], false, Duration::from_secs(60)))?.trim().to_string();
     let hub_address = xware_host::hub::host_address_for(&ip).ok_or_else(|| Fail::new("no_route_from_guest", format!("The guest is at {ip}, but this Mac has no address on a VM network that contains it, so the agent would have nowhere to call. Bridged networking is not supported yet: use NAT or host-only.")))?;
 
-    // 토큰은 VM 마다 하나. 이미 있으면 그대로 쓴다(바꾸면 도는 요원이 그 자리에서 끊긴다)
+    // 토큰은 VM 마다 하나. 이미 있으면 그대로 쓴다(바꾸면 도는 게스트 에이전트가 그 자리에서 끊긴다)
     let token_path = agent::token_path(&vm.vmx);
     let had_token = agent::token(&vm.vmx).is_some();
     if !had_token {
@@ -630,8 +630,8 @@ fn install(server: &mut Server, args: &Value) -> Res<Output> {
                 return Err(Fail::new(&e.code, format!("agent_install stopped at step \"create folder\": {}", e.message)));
             }
         }
-        // 도는 요원은 제 실행 파일을 쥐고 있어 덮어쓸 수 없다 — 먼저 내린다(없으면 실패해도 된다).
-        // ★ 허브가 방금 다시 떴으면 도는 요원이 아직 걸어 오지 않았을 수 있다(5초 안에 다시 건다). 그때 "안 돈다" 로 읽으면
+        // 도는 게스트 에이전트는 제 실행 파일을 쥐고 있어 덮어쓸 수 없다 — 먼저 내린다(없으면 실패해도 된다).
+        // ★ 허브가 방금 다시 떴으면 도는 게스트 에이전트가 아직 걸어 오지 않았을 수 있다(5초 안에 다시 건다). 그때 "안 돈다" 로 읽으면
         //   내리지 못한 채 덮어쓰다 실패한다(실제로 그랬다) — 토큰이 이미 있었으면 잠깐 기다려 본다
         let key_now = store::vm_key(&vm.vmx);
         for _ in 0..24 {

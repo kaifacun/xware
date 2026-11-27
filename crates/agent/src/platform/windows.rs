@@ -374,7 +374,7 @@ fn uia() -> Result<IUIAutomation, OpError> {
     }
 }
 
-/// 초점이 있는 칸의 글을 읽는 손잡이. ★ 요원 **안에서** 견주는 데만 쓰고 글을 밖으로 내보내지 않는다
+/// 초점이 있는 칸의 글을 읽는 손잡이. ★ 게스트 에이전트 **안에서** 견주는 데만 쓰고 글을 밖으로 내보내지 않는다
 struct FieldReader {
     text: Option<IUIAutomationTextPattern>,
     value: Option<IUIAutomationValuePattern>,
@@ -439,7 +439,7 @@ impl Desktop for WindowsDesktop {
             "agentVersion": env!("CARGO_PKG_VERSION"),
             "protocol": xware_proto::PROTOCOL_VERSION,
             "os": "windows",
-            // 요원 바이너리의 아키텍처다. 게스트 CPU 가 아니다(ARM64 위에서 x86_64 가 에뮬레이션으로 돈다)
+            // 게스트 에이전트 바이너리의 아키텍처다. 게스트 CPU 가 아니다(ARM64 위에서 x86_64 가 에뮬레이션으로 돈다)
             "agentArch": std::env::consts::ARCH,
             "elevated": elevated(),
             "screen": {
@@ -684,7 +684,7 @@ impl Desktop for WindowsDesktop {
             sent += send(&[mouse_input(MOUSEEVENTF_HWHEEL, 0, 0, args.dx.signum() * WHEEL_DELTA as i32)]);
             std::thread::sleep(Duration::from_millis(8));
         }
-        // ⚠️ 무엇이 얼마나 굴렀는지는 요원이 알지 못한다 — 화면을 보아 확인한다
+        // ⚠️ 무엇이 얼마나 굴렀는지는 게스트 에이전트가 알지 못한다 — 화면을 보아 확인한다
         Ok(json!({ "sent": sent, "cursor": landed, "moved": "not measured: take a screenshot or observe to see what scrolled" }))
     }
 
@@ -732,7 +732,7 @@ impl Desktop for WindowsDesktop {
         let reader = automation.as_ref().and_then(FieldReader::focused);
         let length_before = reader.as_ref().and_then(|r| r.len());
         // ★ 실측(2026-11-27): 쉼 2ms 로 누름·뗌을 한 묶음에 보내니 `sent == expected` 인데도 메모장이
-        //   글자를 흘리고 뒤섞었다("Ware 요원이" 가 사라지고 "123" 이 줄표가 되었다). 보낸 수는 증명이 아니다.
+        //   글자를 흘리고 뒤섞었다("Ware 게스트 에이전트이" 가 사라지고 "123" 이 줄표가 되었다). 보낸 수는 증명이 아니다.
         let pause = Duration::from_millis(args.delay_ms.unwrap_or(8).min(200));
         let (mut sent, mut expected) = (0u32, 0u32);
         let mut units_typed = 0usize;
@@ -790,7 +790,7 @@ impl Desktop for WindowsDesktop {
         let mut reading = false;
         let mut retyped = 0u32;
         // ★ 한 호출이 끝없이 치고 있지 않게 한다: 맥 쪽은 답을 기다리다 시한에 걸리고, 그러면 "들어갔는지 모른다" 가 되는데
-        //   요원은 계속 치고 있게 된다. 예산이 차면 멈추고 **어디까지 쳤는지**를 말한다
+        //   게스트 에이전트는 계속 치고 있게 된다. 예산이 차면 멈추고 **어디까지 쳤는지**를 말한다
         const BUDGET: Duration = Duration::from_secs(60);
         let mut chars_typed = 0usize;
         let mut stopped_early = false;
@@ -846,7 +846,7 @@ impl Desktop for WindowsDesktop {
         let text_after = reader.as_ref().and_then(|r| r.read()).map(|b| b.to_string());
         let length_after = text_after.as_ref().map(|t| t.encode_utf16().count());
         // ★ 길이는 증명이 아니다: 깨진 그 실행도 길이는 47 로 **맞았다**(글자가 빠진 것이 아니라 바뀌었다).
-        //   그래서 칸의 글에 친 글이 그대로 들어 있는지를 요원 안에서 견주어 참·거짓만 낸다.
+        //   그래서 칸의 글에 친 글이 그대로 들어 있는지를 게스트 에이전트 안에서 견주어 참·거짓만 낸다.
         //   줄바꿈·탭이 섞인 글은 앱마다 다르게 담으므로(\r, \r\n, 칸 이동) 견주지 않는다
         let plain = !args.text.contains(['\n', '\r', '\t']);
         let text_found = text_after.as_ref().filter(|_| plain && !args.text.is_empty() && !stopped_early).map(|t| t.contains(args.text.as_str()));

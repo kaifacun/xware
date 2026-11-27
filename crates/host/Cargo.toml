@@ -1,6 +1,6 @@
 [package]
 name = "xware-host"
-description = "맥 쪽 공용 — vmrun, 자격증명, VM 명부, 요원 연결. MCP 서버와 앱이 함께 쓴다"
+description = "맥 쪽 공용 — vmrun, 자격증명, VM 명부, 게스트 에이전트 연결. MCP 서버와 앱이 함께 쓴다"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

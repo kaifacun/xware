@@ -2,7 +2,7 @@
 //!
 //! 과녁은 "한 걸음에 모델 한 턴" 이다. 그래서
 //!   · 손짓이 제 결과를 들고 온다(`after`) — 멎었는가, 어디가 바뀌었는가, 무슨 창이 떴는가
-//!   · 기다림은 요원 안에서 한다(`wait_for`) — 밖에서 어림한 `sleep` 을 없앤다
+//!   · 기다림은 게스트 에이전트 안에서 한다(`wait_for`) — 밖에서 어림한 `sleep` 을 없앤다
 //!   · 좌표를 읽게 하지 않는다(`scene`) — 누를 수 있는 곳에 번호와 한가운데 좌표를 붙여 준다
 use std::time::{Duration, Instant};
 
@@ -418,7 +418,7 @@ pub fn after(d: &dyn Desktop, store: &mut SceneStore, opts: &AfterOpts, before: 
 }
 //#endregion
 
-//#region 요원 안에서 기다리기
+//#region 게스트 에이전트 안에서 기다리기
 /// `before` 는 손짓 전의 창들이다 — `fresh` 가 그것과 견주어 새 창만 친다
 pub fn wait_for(d: &dyn Desktop, args: WaitArgs, before: Option<&[Win]>) -> Result<Value, OpError> {
     if args.window.is_none() && args.process.is_none() && args.text.is_none() && !args.stable {

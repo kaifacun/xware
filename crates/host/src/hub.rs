@@ -1,10 +1,10 @@
-//! 허브 — 맥에서 오래 사는 단 하나의 프로세스. 요원들의 전화를 받고(TCP), 세션들의 일을 거기로 나른다(유닉스 소켓).
+//! 허브 — 맥에서 오래 사는 단 하나의 프로세스. 게스트 에이전트들의 전화를 받고(TCP), 세션들의 일을 거기로 나른다(유닉스 소켓).
 //!
-//! 왜 따로 사는가: MCP 서버는 에이전트 세션마다 하나씩 뜨고 사라진다. 요원이 걸 **한 자리**가 있어야 하고,
+//! 왜 따로 사는가: MCP 서버는 에이전트 세션마다 하나씩 뜨고 사라진다. 게스트 에이전트가 걸 **한 자리**가 있어야 하고,
 //! 여러 세션·여러 VM 이 그 한 자리에서 만난다.
 //!
-//!   세션 A ─┐                         ┌─ 요원(윈도우 VM)
-//!   세션 B ─┼─ hub.sock (0600) ─ 허브 ─┼─ 요원(우분투 VM)   ← 요원이 건다
+//!   세션 A ─┐                         ┌─ 게스트 에이전트(윈도우 VM)
+//!   세션 B ─┼─ hub.sock (0600) ─ 허브 ─┼─ 게스트 에이전트(우분투 VM)   ← 게스트 에이전트가 건다
 //!   앱     ─┘                         └─ …
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -22,8 +22,8 @@ use xware_proto::{auth, Response, HELLO_TIMEOUT_MS, HUB_PORT};
 use crate::store;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// 요원이 답하기를 기다리는 한도. 요원 안의 가장 긴 일(`wait_for` 120초, 손짓 뒤 `until` 120초 + 지켜보기 15초)보다 길어야 한다 —
-/// 짧으면 요원은 아직 기다리는데 맥 쪽이 먼저 "결과 불명" 이라 답한다
+/// 게스트 에이전트가 답하기를 기다리는 한도. 게스트 에이전트 안의 가장 긴 일(`wait_for` 120초, 손짓 뒤 `until` 120초 + 지켜보기 15초)보다 길어야 한다 —
+/// 짧으면 게스트 에이전트는 아직 기다리는데 맥 쪽이 먼저 "결과 불명" 이라 답한다
 const AGENT_REPLY: Duration = Duration::from_secs(150);
 
 /// 이 실행 파일의 지문(판본 + 크기 + 고친 때). 다시 지으면 판본 글자는 그대로라도 지문이 달라져, 묵은 허브를 알아본다
@@ -97,7 +97,7 @@ fn read_line(reader: &mut impl BufRead) -> Option<String> {
     }
 }
 
-//#region 요원 쪽
+//#region 게스트 에이전트 쪽
 fn serve_agent(stream: TcpStream, links: Links) {
     let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let Ok(peer_ip) = stream.peer_addr().map(|a| a.ip()) else { return };
@@ -136,7 +136,7 @@ fn serve_agent(stream: TcpStream, links: Links) {
     //#endregion
 
     let link = Arc::new(Link { writer: Mutex::new(writer), pending: Mutex::new(HashMap::new()), info: hello, peer: peer.clone(), since: Instant::now() });
-    // 같은 VM 의 옛 연결은 새 것으로 갈린다(요원이 다시 걸었다는 것은 옛 줄이 죽었다는 뜻이다)
+    // 같은 VM 의 옛 연결은 새 것으로 갈린다(게스트 에이전트가 다시 걸었다는 것은 옛 줄이 죽었다는 뜻이다)
     links.lock().unwrap().insert(vm.clone(), link.clone());
     log(&format!("agent connected vm={vm} peer={peer}"));
     while let Some(line) = read_line(&mut reader) {
@@ -198,7 +198,7 @@ fn serve_client(stream: UnixStream, links: Links, ids: Arc<AtomicU64>, build: Ar
                         let (tx, rx) = mpsc::channel();
                         link.pending.lock().unwrap().insert(hub_id, tx);
                         match send_to_agent(&link, hub_id, session, op, req.get("args").cloned().unwrap_or(json!({}))) {
-                            // 보내지 못했다 = 요원은 이 일을 받지 못했다. 되풀이해도 된다
+                            // 보내지 못했다 = 게스트 에이전트는 이 일을 받지 못했다. 되풀이해도 된다
                             Err(e) => {
                                 link.pending.lock().unwrap().remove(&hub_id);
                                 fail("agent_not_connected", format!("send failed: {e}"))

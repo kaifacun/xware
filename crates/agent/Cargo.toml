@@ -1,6 +1,6 @@
 [package]
 name = "xware-agent"
-description = "게스트 안에서 도는 요원 — 화면·마우스·키보드·접근성 나무"
+description = "게스트 안에서 도는 에이전트 — 화면·마우스·키보드·접근성 나무"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

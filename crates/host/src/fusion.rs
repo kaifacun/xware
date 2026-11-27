@@ -1,4 +1,4 @@
-//! VMware Fusion 과 vmrun — **생사(켜기·끄기·스냅샷·되돌리기)와 요원 심기에만** 쓴다.
+//! VMware Fusion 과 vmrun — **생사(켜기·끄기·스냅샷·되돌리기)와 에이전트 설치에만** 쓴다.
 //! 손짓은 이 길로 가지 않는다: 실측(2026-11-27) `runProgramInGuest` 17초, `getGuestIPAddress` 17초,
 //! `captureScreen` 첫 호출 7.5초·그 뒤 0.9초, `listSnapshots` 0.2초.
 use std::io::Read;

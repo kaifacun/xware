@@ -83,7 +83,7 @@ fn preflight() -> Value {
     })
 }
 
-/// VM 하나의 자세한 사정: 전원·스냅샷, 요원이 붙어 있으면 바탕화면의 사정과 손을 쥔 세션
+/// VM 하나의 자세한 사정: 전원·스냅샷, 게스트 에이전트가 붙어 있으면 바탕화면의 사정과 손을 쥔 세션
 #[tauri::command(async)]
 fn vm_detail(vm: String) -> Value {
     let a = json!({ "vm": vm });
@@ -93,7 +93,7 @@ fn vm_detail(vm: String) -> Value {
     json!({ "state": state, "desktop": desktop, "sessions": sessions })
 }
 
-/// 화면 한 장(JPEG, base64). 요원이 못 보면 바깥에서 찍은 것이 온다
+/// 화면 한 장(JPEG, base64). 게스트 에이전트가 못 보면 바깥에서 찍은 것이 온다
 #[tauri::command(async)]
 fn screen(vm: String) -> Value {
     let path = std::env::temp_dir().join(format!("xware-app-{}.jpg", std::process::id()));

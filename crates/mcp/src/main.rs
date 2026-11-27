@@ -1,7 +1,7 @@
 //! 에이전트(Claude Code·Codex 등)가 stdio 로 띄우는 MCP 서버. 실행 파일 하나다 — node 가 필요 없다.
 //!
 //! 두 갈래로 일을 넘긴다:
-//!   · 손짓과 눈(클릭·타이핑·화면·관찰) → 게스트 요원 (TCP, 빠르다)
+//!   · 손짓과 눈(클릭·타이핑·화면·관찰) → 게스트 에이전트 (TCP, 빠르다)
 //!   · 생사(켜기·끄기·스냅샷)        → vmrun (느리다)
 //! 도구는 전부 `vm` 을 받는다 — VM 이 여럿이면 어느 것인지 말해야 하고, 하나뿐이면 비워도 된다.
 mod tools;
@@ -15,9 +15,9 @@ use xware_host::{fusion, Fail, Res};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct Server {
-    /// 이 세션의 이름. 요원이 "누가 몰고 있는지" 를 이 이름으로 말한다
+    /// 이 세션의 이름. 게스트 에이전트가 "누가 몰고 있는지" 를 이 이름으로 말한다
     pub session: String,
-    /// 허브로 가는 연결 하나 — 어느 VM 의 요원이든 이 줄로 간다
+    /// 허브로 가는 연결 하나 — 어느 VM 의 게스트 에이전트이든 이 줄로 간다
     hub: Option<Hub>,
 }
 
@@ -29,7 +29,7 @@ impl Server {
         Ok(self.hub.as_mut().unwrap())
     }
 
-    /// 그 VM 의 요원을 부른다. ★ 허브와의 줄이 죽었으면 버리고 **이 일은 되풀이하지 않는다** —
+    /// 그 VM 의 게스트 에이전트를 부른다. ★ 허브와의 줄이 죽었으면 버리고 **이 일은 되풀이하지 않는다** —
     /// 들어갔는지 모르는 손짓을 스스로 다시 보내지 않는다. 다음 호출이 새로 붙는다
     pub fn agent_call(&mut self, vmx: &str, op: &str, args: Value) -> Res<Value> {
         let session = self.session.clone();

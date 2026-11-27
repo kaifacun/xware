@@ -144,7 +144,7 @@ pub fn clipboard_set(text: &str) -> Result<(), OpError> {
 //#region 열기 — 탐색기에서 두 번 누른 것과 같다 (ShellExecute "open")
 pub fn launch(args: LaunchArgs) -> Result<Value, OpError> {
     // ★ 권한 상승을 묻는 프로그램이면 ShellExecute 는 **UAC 창에 답이 올 때까지 돌아오지 않는다**(실측: 123초 뒤 저절로 취소).
-    //   그 창은 요원이 못 누르므로 여기서 기다리면 아무도 답할 수 없다 — 딴 스레드에서 열고, 곧 돌아오지 않으면 그렇다고 답한다
+    //   그 창은 게스트 에이전트가 못 누르므로 여기서 기다리면 아무도 답할 수 없다 — 딴 스레드에서 열고, 곧 돌아오지 않으면 그렇다고 답한다
     let path = args.path.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
