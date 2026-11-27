@@ -79,6 +79,8 @@ fn preflight() -> Value {
         "vmrun": std::path::Path::new(fusion::VMRUN).exists(),
         "firewall": firewall_state(),
         "registeredIn": mcp_registered(),
+        "claudeCli": claude_cli().is_some(),
+        "version": env!("CARGO_PKG_VERSION"),
         "status": status,
     })
 }
@@ -107,6 +109,30 @@ fn screen(vm: String) -> Value {
     r
 }
 
+/// 전체 점검. `fix` 면 자동으로 고칠 수 있는 것을 고친다 — MCP 도구 doctor 그대로다
+#[tauri::command(async)]
+fn doctor(fix: bool) -> Value {
+    call_tool("doctor", &json!({ "fix": fix }), None)
+}
+
+fn claude_cli() -> Option<PathBuf> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    [format!("{home}/.claude/local/claude"), format!("{home}/.local/bin/claude"), "/opt/homebrew/bin/claude".into(), "/usr/local/bin/claude".into()].into_iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+/// Claude Code 에 이 MCP 서버를 등록한다(사용자가 버튼을 눌렀을 때만)
+#[tauri::command(async)]
+fn register_claude() -> Value {
+    let (Some(cli), Some(mcp)) = (claude_cli(), mcp_path()) else {
+        return json!({ "error": "not_found", "message": "Claude Code CLI 또는 xware-mcp 를 찾을 수 없습니다. 아래 명령을 터미널에서 직접 실행하세요." });
+    };
+    match Command::new(&cli).args(["mcp", "add", "--scope", "user", "xware", "--"]).arg(&mcp).output() {
+        Ok(o) if o.status.success() => json!({ "registered": true }),
+        Ok(o) => json!({ "error": "claude_failed", "message": format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string() }),
+        Err(e) => json!({ "error": "spawn_failed", "message": e.to_string() }),
+    }
+}
+
 /// 점검판의 「고치기」 단추들. 여기 적힌 것만 부를 수 있다
 #[tauri::command(async)]
 fn act(action: String, vm: String) -> Value {
@@ -117,6 +143,10 @@ fn act(action: String, vm: String) -> Value {
         "install" => call_tool("agent_install", &json!({ "vm": vm, "autostart": true }), None),
         "login" => call_tool("vm_login", &a, None),
         "release" => call_tool("release", &a, None),
+        "snapshot" => {
+            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            call_tool("snapshot_create", &json!({ "vm": vm, "name": format!("xware-{secs}") }), None)
+        }
         other => json!({ "error": "unknown_action", "message": other }),
     }
 }
@@ -158,7 +188,7 @@ fn main() {
         return;
     }
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![preflight, vm_detail, screen, act, save_credentials])
+        .invoke_handler(tauri::generate_handler![preflight, doctor, register_claude, vm_detail, screen, act, save_credentials])
         .run(tauri::generate_context!())
         .expect("the X Ware window could not be opened");
 }
