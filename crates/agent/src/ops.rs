@@ -144,6 +144,8 @@ pub struct Scene {
     pub rect: Rect,
     /// 과녁마다 (한가운데 x, y, 역할, 이름) — 번호로 누를 때 그 자리에 아직 그것이 있는지 본다
     pub targets: Vec<(i32, i32, &'static str, String)>,
+    /// 글자 읽기로 얻은 과녁의 네모(번호 - 1 → 네모). 누르기 전에 그 자리를 다시 읽어 견준다
+    pub read: std::collections::HashMap<usize, Rect>,
 }
 
 #[derive(Default)]
@@ -174,7 +176,7 @@ pub fn scene(d: &dyn Desktop, store: &mut SceneStore, args: SceneArgs) -> Result
     let centers: Vec<(i32, i32)> = picked.iter().map(|e| (e.rect.x + e.rect.w / 2, e.rect.y + e.rect.h / 2)).collect();
     // ★ 한 줄에 하나, 짧게: [번호, 역할, 이름, x, y] (+ "focused"·"password"). x·y 는 한가운데의 화면 좌표다.
     //   모델이 읽는 글자 수가 곧 값이다 — 열 이름을 줄마다 되풀이하지 않는다
-    let targets: Vec<Value> = picked.iter().zip(&centers).enumerate().map(|(i, (e, c))| {
+    let mut targets: Vec<Value> = picked.iter().zip(&centers).enumerate().map(|(i, (e, c))| {
         let mut row = vec![json!(i + 1), json!(e.role), json!(e.name), json!(c.0), json!(c.1)];
         if e.focused {
             row.push("focused".into());
@@ -184,7 +186,35 @@ pub fn scene(d: &dyn Desktop, store: &mut SceneStore, args: SceneArgs) -> Result
         }
         Value::Array(row)
     }).collect();
-    store.last = Some(Scene { id, window: all.window.id, rect: all.window.rect, targets: picked.iter().zip(&centers).map(|(e, c)| (c.0, c.1, e.role, e.name.clone())).collect() });
+    let mut kept: Vec<(i32, i32, &'static str, String)> = picked.iter().zip(&centers).map(|(e, c)| (c.0, c.1, e.role, e.name.clone())).collect();
+    let mut rects: Vec<Rect> = picked.iter().map(|e| e.rect).collect();
+    //#region 글자 읽기로 채우기 — 접근성이 드러내지 않은 글줄을 과녁으로 더한다
+    let mut read = std::collections::HashMap::new();
+    let mut ocr_note = None;
+    if args.ocr {
+        match vision::clip(all.window.rect, screen).ok_or_else(|| err("region_off_screen", "window is off screen")).and_then(|r| crate::extra::lines_in(d, r, None)) {
+            Ok((lines, language)) => {
+                let mut added = 0;
+                for line in lines {
+                    let (cx, cy) = (line.rect.x + line.rect.w / 2, line.rect.y + line.rect.h / 2);
+                    // 접근성이 이미 같은 이름으로 낸 자리는 되풀이하지 않는다
+                    let dup = picked.iter().any(|e| cx >= e.rect.x && cx < e.rect.x + e.rect.w && cy >= e.rect.y && cy < e.rect.y + e.rect.h && e.name.to_lowercase().contains(&line.text.to_lowercase()));
+                    if dup || !words.iter().all(|w| line.text.to_lowercase().contains(w)) || targets.len() >= max + 120 {
+                        continue;
+                    }
+                    read.insert(targets.len(), line.rect);
+                    targets.push(json!([targets.len() + 1, "text", line.text, cx, cy]));
+                    kept.push((cx, cy, "text", line.text));
+                    rects.push(line.rect);
+                    added += 1;
+                }
+                ocr_note = Some(json!({ "added": added, "language": language, "note": "Targets with role text were read from the picture by OCR: their letters can be wrong, but their positions are measured." }));
+            }
+            Err(e) => ocr_note = Some(json!({ "added": 0, "error": e.code, "message": e.message })),
+        }
+    }
+    //#endregion
+    store.last = Some(Scene { id, window: all.window.id, rect: all.window.rect, targets: kept, read });
 
     let mut out = json!({
         "scene": id,
@@ -196,17 +226,20 @@ pub fn scene(d: &dyn Desktop, store: &mut SceneStore, args: SceneArgs) -> Result
         "truncated": total > targets.len(),
         "elapsedMs": started.elapsed().as_millis() as u64,
     });
+    if let Some(n) = ocr_note {
+        out["ocr"] = n;
+    }
     if targets.is_empty() {
         // ★ 빈 목록은 "누를 것이 없다" 가 아니다 — 이 앱이 접근성으로 드러낸 것이 없다는 뜻이다
-        out["note"] = "This window exposes nothing clickable through accessibility (custom-drawn apps and games usually do not). That does not mean there is nothing to click: take a screenshot with grid true and aim by coordinate.".into();
+        out["note"] = "This window exposes nothing clickable through accessibility (custom-drawn apps and games usually do not). That does not mean there is nothing to click: call scene again with ocr true to get the visible text as numbered targets, or take a screenshot and aim by coordinate.".into();
     }
     if args.marks {
         if let Some(r) = vision::clip(all.window.rect, screen) {
             let mut frame = d.grab(r)?;
             // 줄인 그림에서도 읽히게: 그림이 줄어드는 배율만큼 숫자를 키운다
             let scale = ((r.w as f64 / 1280.0).ceil() as i32 * 2).clamp(2, 6);
-            for (i, e) in picked.iter().enumerate() {
-                vision::mark(&mut frame, e.rect, i + 1, scale);
+            for (i, rect) in rects.iter().enumerate() {
+                vision::mark(&mut frame, *rect, i + 1, scale);
             }
             let jpg = vision::jpeg(&frame, 1280, 72)?;
             out["region"] = rect_json(r);
@@ -237,6 +270,16 @@ pub fn resolve_target(d: &dyn Desktop, store: &SceneStore, scene: u64, n: u64) -
     let (x, y, role, name) = last.targets.get((n as usize).wrapping_sub(1)).cloned().ok_or_else(|| err("bad_args", format!("Scene {scene} has targets 1 to {}; there is no target {n}.", last.targets.len())))?;
     // ★ 창이 그 자리에 그대로 있어도 **안의 내용**은 바뀌었을 수 있다(설정에서 항목 하나를 누르면 오른쪽이 통째로 바뀐다).
     //   그 점에 지금 있는 것이 그때의 그것인지 본다. 안쪽 조각(글자·그림)이 잡히므로 조상까지 본다
+    if let Some(rect) = last.read.get(&((n as usize).wrapping_sub(1))) {
+        // 글자 읽기로 얻은 과녁: 그 자리를 다시 읽어 같은 글이 아직 있는지 본다(조금 넓혀서 — 좁으면 읽기가 흔들린다)
+        let wide = vision::clip(Rect { x: rect.x - 12, y: rect.y - 8, w: rect.w + 24, h: rect.h + 16 }, d.screen_rect()).unwrap_or(*rect);
+        let now: String = crate::extra::lines_in(d, wide, None).map(|(lines, _)| lines.into_iter().map(|l| l.text).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        let squash = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        if !squash(&now).contains(&squash(&name)) {
+            return Err(err("scene_stale", format!("Target {n} was the text {name:?}, but that spot now reads {now:?}: the screen changed after scene {scene} was taken. Nothing was clicked. Call scene again.")));
+        }
+        return Ok((x, y));
+    }
     let chain = d.element_chain_at(x, y);
     if !chain.is_empty() && !chain.iter().any(|(r, nm)| *r == role && *nm == name) {
         let now = chain.iter().find(|(_, nm)| !nm.is_empty()).or(chain.first()).map(|(r, nm)| format!("{r} {nm:?}")).unwrap_or_default();
@@ -332,7 +375,7 @@ pub fn after(d: &dyn Desktop, store: &mut SceneStore, opts: &AfterOpts, before: 
     //#endregion
 
     if opts.targets {
-        match scene(d, store, SceneArgs { window: None, query: None, max_targets: Some(40), marks: false }) {
+        match scene(d, store, SceneArgs { window: None, query: None, max_targets: Some(40), marks: false, ocr: false }) {
             Ok(s) => {
                 out.insert("scene".into(), s["scene"].clone());
                 out.insert("targets".into(), s["targets"].clone());

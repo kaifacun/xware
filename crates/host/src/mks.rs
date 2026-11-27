@@ -177,8 +177,15 @@ pub fn parse_combo(combo: &str) -> Res<(u8, u8)> {
 /// ★ 못 치는 글자가 하나라도 있으면 **하나도 치기 전에** 거절한다 — 반만 들어간 글을 남기지 않는다
 pub fn type_text(vmx: &str, text: &str) -> Res<usize> {
     let keys: Vec<(u8, bool)> = text.chars().map(usage_for_char).collect::<Option<Vec<_>>>().ok_or_else(|| Fail::new("untypable_text", "The text holds a character that is not on a US keyboard (for example Korean or an accented letter). The outside keyboard sends key codes, not characters; nothing was typed."))?;
-    for (usage, shift) in &keys {
+    // ★ 쉼 없이 보내면 Shift 가 가끔 빠진다(실측: 6번에 1번, 소문자 뒤 첫 대문자가 소문자로 나왔다).
+    //   글쇠 사이에 쉬고, Shift 가 바뀌는 자리에서는 더 쉰다
+    let mut last_shift = false;
+    for (i, (usage, shift)) in keys.iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(if *shift != last_shift { 90 } else { 25 }));
+        }
         key(vmx, *usage, if *shift { SHIFT } else { 0 })?;
+        last_shift = *shift;
     }
     Ok(keys.len())
 }

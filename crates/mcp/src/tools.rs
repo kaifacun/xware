@@ -20,13 +20,15 @@ fn plain(result: Value) -> Res<Output> {
 
 pub const INSTRUCTIONS: &str = "X Ware drives a virtual machine that runs in VMware Fusion on this Mac, the way a person at its keyboard and mouse would. \
 Two kinds of tool. Desktop tools (desktop_info, windows, scene, screenshot, observe, wait_for, focus, click, hover, scroll, drag, type_text, press_key, window_set) go to an agent program running inside the guest and are fast (tens to hundreds of milliseconds). \
-Host tools (host_status, vm_state, vm_start, vm_stop, vm_suspend, vm_screenshot, snapshot_*) go through vmrun and take seconds; use them for power and snapshots, not for working the desktop. \
+Host tools (host_status, vm_state, vm_start, vm_stop, vm_suspend, vm_screenshot, vm_key, vm_type, vm_login, snapshot_*) work from outside the VM; power and snapshots take seconds. \
 Every tool takes vm (a .vmx path or the display name from host_status); omit it when the Fusion library holds exactly one virtual machine. \
 ONE COORDINATE SPACE: every x and y is in physical pixels of the guest screen, origin at the top-left of the primary monitor. A screenshot is usually scaled down, so multiply a position you read off the image by screenPxPerImagePx and add region.x / region.y; observe already gives rect and center in screen pixels, ready for click. \
 WORK FAST, one decision per step: (1) call scene to get the numbered targets of the window in front with exact coordinates, and act by number (click with target and scene) instead of estimating positions from a picture, which is slow and error-prone; (2) every gesture already watches the screen until it settles and returns after (what changed, which windows opened, what is in front), so do not take a separate screenshot after each gesture and never insert a fixed delay; pass targets true on a gesture to receive the next scene in the same result, and see true when you need to look at what changed; (3) when a gesture starts something (a program, a dialog, a page) pass until on that gesture so the same call waits for it, with fresh true to insist on a window that was not there before; for anything longer (an install, a download) call wait_for, which returns the moment the condition holds; (4) when you do need a picture, capture the foreground window or a region, not the whole screen. scene and observe read the accessibility tree and are shortcuts, never requirements: custom-drawn apps (games, some installers) expose little or nothing, and every gesture works from a coordinate alone. \
 A gesture result tells you what was sent and what changed on screen, not what the app meant by it. \
 The guest has one mouse and one keyboard. If another session is driving, a gesture fails with desktop_busy and names that session; looking is always allowed. Call release when you finish so others need not wait out the idle time. \
-agent_install plants or updates that agent through vmrun; desktop tools fail with agent_not_installed or agent_not_connected until it has called in. Not available in this build: launching a program by path (open it the way a person would: press_key win, type its name, press enter), reading text by OCR, clipboard access, file transfer, screen recording, and anything on the Windows secure desktop. A UAC consent prompt and the lock screen are on that secure desktop: the agent can neither see nor click them, and what screenshot returns while one is up has not been measured. Only a Windows guest has an agent so far. \
+agent_install plants or updates that agent through vmrun; desktop tools fail with agent_not_installed or agent_not_connected until it has called in. When a window exposes nothing to scene (games, custom-drawn apps), use scene with ocr true or read_text: the visible text comes back with exact coordinates. clipboard_set then ctrl+v pastes long text at once; ctrl+c then clipboard_get reads a selection exactly. launch opens a program, document or URL directly; file_put and file_get move files; record_start records the screen. \
+THE SECURE DESKTOP: a UAC consent prompt, the lock screen and the sign-in screen are outside the agent: it can neither see nor click them, and a gesture that raises one reports that the screen could not be captured. screenshot then returns a picture taken from outside the VM instead. Look at it, then answer with vm_key (alt+y for Yes, alt+n for No on a UAC prompt; there is no mouse there), or vm_login at the sign-in screen after a reboot. Never answer a prompt you have not looked at. \
+Only a Windows guest has an agent so far. \
 Snapshots are the safety net: snapshot_create before installing or reconfiguring, snapshot_revert to go back. A revert discards everything in the guest since that snapshot, for everyone using that VM, and cannot be undone.";
 
 //#region 인자 스키마 조각
@@ -104,7 +106,7 @@ const TOOLS: &[Tool] = &[
         name: "scene",
         title: "Numbered targets of a window",
         description: "The fastest way to know what can be clicked and exactly where. It returns the clickable and typeable controls of the foreground window (or the window you name) as numbered targets, top to bottom and left to right, each with role, name and the exact screen coordinates of its centre (x, y) plus its size, along with the window rectangle, the screen size and a scene number. Then act by number: click with target and scene, no coordinate reading and no arithmetic. Pass marks true to also get a picture of the window with those numbers drawn on it, so you can match what you see to a number. Each target is a row [n, role, name, x, y], with focused or password appended when it applies. A scene goes stale when a newer scene is taken, when the window moves or resizes, or when its content changes (clicking one item in Settings replaces the whole page while the window stays put): before clicking by number the agent checks that the control at that spot still has the role and name the scene recorded, and if not it clicks nothing and fails with scene_stale saying what is there now. So take a new scene after anything that changes the page (any gesture with targets true hands you one). The numbers come from the accessibility tree, so this is only as good as the app: when targets is empty the window exposes nothing (custom-drawn apps and games), which does not mean there is nothing to click; fall back to screenshot and coordinates. Disabled controls and controls scrolled out of view are not listed. Text recognition for such windows is not available yet.",
-        schema: || schema(json!({ "window": { "type": "integer", "description": "A window handle from the windows tool. Omit for the foreground window." }, "query": { "type": "string", "description": "Keep only targets whose role or name contains every word." }, "maxTargets": { "type": "integer", "minimum": 1, "maximum": 300, "default": 60 }, "marks": { "type": "boolean", "default": false } }), &[]),
+        schema: || schema(json!({ "ocr": { "type": "boolean", "default": false, "description": "Also read the window's picture with OCR and add each line of visible text as a numbered target with role text. Use it when the window exposes few or no controls (games, custom-drawn apps, remote desktops, pictures of text). Costs the OCR time; positions are measured, letters can be wrong." }, "window": { "type": "integer", "description": "A window handle from the windows tool. Omit for the foreground window." }, "query": { "type": "string", "description": "Keep only targets whose role or name contains every word." }, "maxTargets": { "type": "integer", "minimum": 1, "maximum": 300, "default": 60 }, "marks": { "type": "boolean", "default": false } }), &[]),
     },
     Tool {
         name: "wait_for",
@@ -154,6 +156,18 @@ const TOOLS: &[Tool] = &[
         description: "Move, resize, minimize, maximize, restore, close or bring to the front one window, by its handle from the windows tool. action move takes any of x, y, w, h in screen pixels and keeps the others; a minimized or maximized window is restored first. To tile two windows side by side, move each to half the screen (desktop_info gives the screen size; leave room for the taskbar at the bottom). The result carries the window as measured afterwards, which can differ from what you asked: apps have minimum sizes, and Windows 10 and 11 windows carry an invisible border of several pixels, so a window placed at x 0 shows a small gap. front restores a minimized window and brings it forward, and the result's foreground field says whether it really is in front now. close asks the app to close as its close button would, so an app with unsaved work may put up a question instead and stay open. Windows that run as administrator may refuse (window_refused) because the agent runs as a normal user. A person would do the same with the mouse (drag the title bar, drag an edge) or with win+left and win+right, and those still work through drag and press_key.",
         schema: || schema(merge(json!({ "window": { "type": "integer", "description": "A window handle from the windows tool." }, "action": { "type": "string", "enum": ["front", "move", "minimize", "maximize", "restore", "close"] }, "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer", "minimum": 1 }, "h": { "type": "integer", "minimum": 1 } }), after_props()), &["window", "action"]),
     },
+    //#region 접근성이 못 닿는 곳과 손 밖의 일
+    Tool { name: "read_text", title: "Read text off the screen (OCR)", description: "Read the text visible in a region, a window, or the whole screen with the OCR that ships in Windows, and get each line with the screen coordinates of its centre, ready for click. This is the way into windows that expose nothing through accessibility. With query, only lines containing it come back and x, y point at the matching words themselves. Small areas (under a megapixel) are enlarged before reading. It reads only the languages listed in languages; text in another language comes out wrong or empty. Reading a full 2152x1352 screen takes a few hundred ms.", schema: || schema(json!({ "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "window": { "description": "\"foreground\" or a window handle. Not together with region." }, "query": { "type": "string" }, "language": { "type": "string", "description": "Recognizer language tag such as ko or en-US, one of languages. Omit for the user's language. One language per read: read Korean text with ko." } }), &[]) },
+    Tool { name: "clipboard_get", title: "Read the clipboard", description: "Return the text on the guest's clipboard, or null when it holds no text. Pair it with press_key c + ctrl to read a selection exactly, which is more reliable than reading it off a picture. The clipboard may hold something the user copied: read it when the task needs it.", schema: || schema(json!({}), &[]) },
+    Tool { name: "clipboard_set", title: "Set the clipboard", description: "Put text on the guest's clipboard, replacing what was there. Followed by press_key v + ctrl this pastes long or non-Latin text in one step, much faster than type_text.", schema: || schema(json!({ "text": { "type": "string", "maxLength": 200000 } }), &["text"]) },
+    Tool { name: "launch", title: "Open a program, document or URL", description: "Open something the way double-clicking it in Explorer would: a program (full path, or a name on PATH such as notepad.exe), a document, a folder, or a URL (opens in the default browser). args is one string of command-line arguments. pid is null when an already running program took it. It is a gesture: it takes until, see and targets like click, so launch with until { process, fresh: true } returns when the new window is up. A program that asks for elevation raises a UAC prompt on the secure desktop: answer it with vm_key.", schema: || schema(merge(json!({ "path": { "type": "string" }, "args": { "type": "string" }, "cwd": { "type": "string" } }), after_props()), &["path"]) },
+    Tool { name: "file_put", title: "Copy a file from the Mac into the guest", description: "Copy one file from this Mac to a path in the guest, through the agent's own connection (faster than vmrun and needs no guest password). Folders on the way are created. An existing file is replaced. The result gives the size measured in the guest.", schema: || schema(json!({ "hostPath": { "type": "string", "description": "Absolute path on the Mac." }, "guestPath": { "type": "string", "description": "Absolute path in the guest, for example C:\\Users\\me\\Desktop\\a.txt." } }), &["hostPath", "guestPath"]) },
+    Tool { name: "file_get", title: "Copy a file from the guest to the Mac", description: "Copy one file from the guest to a path on this Mac. An existing file on the Mac is replaced.", schema: || schema(json!({ "guestPath": { "type": "string" }, "hostPath": { "type": "string", "description": "Absolute path on the Mac." } }), &["guestPath", "hostPath"]) },
+    Tool { name: "file_list", title: "List a folder in the guest", description: "List the entries of a folder in the guest (name and size, or dir), up to 500, or the size of a single file. Reads with the rights of the logged-in user.", schema: || schema(json!({ "path": { "type": "string" } }), &["path"]) },
+    Tool { name: "record_start", title: "Start recording the screen", description: "Record the guest screen (or a region) to an H.264 MP4 file inside the guest. Frames are captured with the GPU path when it is up; encoding uses a hardware encoder only if the guest has one, which record_stop reports (a VMware guest usually has none, so encoding is software). One recording at a time per desktop. It ends at maxSeconds by itself. Defaults: 8 fps, at most 1280 wide, 120 s.", schema: || schema(json!({ "path": { "type": "string", "description": "Where to write the .mp4 in the guest. Omit to write under the agent's folder." }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "fps": { "type": "integer", "minimum": 1, "maximum": 30, "default": 8 }, "maxSeconds": { "type": "integer", "minimum": 1, "maximum": 1800, "default": 120 }, "maxWidth": { "type": "integer", "minimum": 160, "maximum": 3840, "default": 1280 } }), &[]) },
+    Tool { name: "record_stop", title: "Stop recording", description: "Finish the recording and report the file: path, bytes, frames, seconds, frames dropped because encoding fell behind, frames that could not be captured (secure desktop), and which encoders the guest has. Bring the file to the Mac with file_get.", schema: || schema(json!({}), &[]) },
+    Tool { name: "record_status", title: "Is a recording running", description: "Whether a recording is running, where it writes and who started it.", schema: || schema(json!({}), &[]) },
+    //#endregion
     //#region 손의 임자
     Tool { name: "sessions", title: "Who is connected", description: "List the sessions connected to this guest's agent, which one you are, and which one is driving the mouse and keyboard right now (with how long it has been idle). A session takes the wheel by sending a gesture and loses it after 20 seconds without one.", schema: || schema(json!({}), &[]) },
     Tool { name: "release", title: "Let go of the mouse and keyboard", description: "Give up the mouse and keyboard so another session can use them at once instead of waiting 20 seconds. released false means you were not the one driving.", schema: || schema(json!({}), &[]) },
@@ -237,7 +251,7 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
     const SNAPSHOT: Duration = Duration::from_secs(300);
     match name {
         //#region 요원으로 가는 것
-        "desktop_info" | "windows" | "screenshot" | "observe" | "scene" | "wait_for" | "agent_bench" | "focus" | "click" | "hover" | "scroll" | "drag" | "type_text" | "press_key" | "window_set" | "sessions" | "release" => {
+        "desktop_info" | "windows" | "screenshot" | "observe" | "scene" | "wait_for" | "agent_bench" | "read_text" | "clipboard_get" | "clipboard_set" | "launch" | "file_list" | "record_start" | "record_stop" | "record_status" | "focus" | "click" | "hover" | "scroll" | "drag" | "type_text" | "press_key" | "window_set" | "sessions" | "release" => {
             let vm = resolve(&args)?;
             let op = match name {
                 "desktop_info" => "info",
@@ -275,6 +289,50 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
         //#endregion
 
         "agent_install" => install(server, &args),
+
+        //#region 파일 주고받기 — 요원의 줄을 타고 조각으로
+        "file_put" => {
+            let vm = resolve(&args)?;
+            let (host, guest) = (str_arg(&args, "hostPath")?, str_arg(&args, "guestPath")?);
+            let bytes = std::fs::read(host).map_err(|e| Fail::new("host_file_failed", format!("reading {host} on the Mac: {e}")))?;
+            let started = std::time::Instant::now();
+            // 요원이 받는 한 줄은 1MiB 까지다 — base64 로 부풀어도 넘지 않는 크기로 자른다
+            const CHUNK: usize = 512 * 1024;
+            let mut size = 0;
+            let mut chunks = bytes.chunks(CHUNK).peekable();
+            let mut first = true;
+            while first || chunks.peek().is_some() {
+                let part = chunks.next().unwrap_or(&[]);
+                let r = server.agent_call(&vm.vmx, "file_write", json!({ "path": guest, "data": base64(part), "append": !first }))?;
+                size = r.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                first = false;
+            }
+            if size != bytes.len() as u64 {
+                return Err(Fail::new("file_failed", format!("The guest holds {size} bytes of {guest} but {} were sent.", bytes.len())));
+            }
+            plain(json!({ "guestPath": guest, "bytes": size, "elapsedMs": started.elapsed().as_millis() as u64 }))
+        }
+        "file_get" => {
+            let vm = resolve(&args)?;
+            let (guest, host) = (str_arg(&args, "guestPath")?, str_arg(&args, "hostPath")?);
+            let started = std::time::Instant::now();
+            let mut all: Vec<u8> = Vec::new();
+            loop {
+                let r = server.agent_call(&vm.vmx, "file_read", json!({ "path": guest, "offset": all.len(), "maxBytes": 2 * 1024 * 1024 }))?;
+                let part = r.get("data").and_then(|d| d.as_str()).and_then(unbase64).ok_or_else(|| Fail::new("agent_protocol", "The agent returned a file chunk without data."))?;
+                let got = part.len();
+                all.extend(part);
+                if r.get("eof").and_then(|v| v.as_bool()).unwrap_or(true) || got == 0 {
+                    break;
+                }
+            }
+            if let Some(parent) = std::path::Path::new(host).parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(host, &all).map_err(|e| Fail::new("host_file_failed", format!("writing {host} on the Mac: {e}")))?;
+            plain(json!({ "hostPath": host, "bytes": all.len(), "elapsedMs": started.elapsed().as_millis() as u64 }))
+        }
+        //#endregion
 
         //#region vmrun 으로 가는 것
         "host_status" => {

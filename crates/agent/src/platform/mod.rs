@@ -5,7 +5,7 @@
 //!   Wayland 는 uinput·포털·AT-SPI 가 될 것이다(⚠️ 지은 적 없는 짐작이다 — 재어서 정한다).
 
 use serde_json::Value;
-use xware_proto::{ClickArgs, DragArgs, KeyArgs, MoveArgs, OpError, Rect, ScrollArgs, TypeArgs, WindowSetArgs};
+use xware_proto::{ClickArgs, DragArgs, KeyArgs, LaunchArgs, MoveArgs, OpError, Rect, ScrollArgs, TypeArgs, WindowSetArgs};
 
 use crate::vision::{Frame, Settled};
 
@@ -38,6 +38,27 @@ pub struct Elements {
     /// 나무의 마디 수(거르기 전)
     pub nodes: u32,
     pub items: Vec<Element>,
+}
+
+/// 화면에서 읽어 낸 글 한 줄. 좌표는 화면 물리 픽셀
+pub struct TextLine {
+    pub text: String,
+    pub rect: Rect,
+    pub words: Vec<(String, Rect)>,
+}
+
+pub struct OcrOut {
+    pub lines: Vec<TextLine>,
+    /// 읽는 데 쓴 언어 (예: en-US)
+    pub language: String,
+}
+
+/// 영상 파일 하나를 쓰는 손. 장을 받아 부호화한다
+pub trait Recorder {
+    /// 영상의 크기 — 넣는 장은 정확히 이 크기의 BGRA 여야 한다
+    fn size(&self) -> (i32, i32);
+    fn frame(&mut self, bgra: &[u8], at_100ns: i64) -> Result<(), OpError>;
+    fn finish(self: Box<Self>) -> OpResult;
 }
 
 pub trait Desktop {
@@ -73,10 +94,25 @@ pub trait Desktop {
     fn key(&self, args: KeyArgs) -> OpResult;
     /// 창을 옮기고·키우고·내리고·앞으로 가져오고·닫는다. 한 뒤의 모양을 **재어서** 낸다
     fn window_set(&self, args: WindowSetArgs) -> OpResult;
+    //#region 접근성이 못 닿는 곳과 손 밖의 일
+    /// 장의 글자를 읽는다(OCR). 줄과 낱말의 자리를 화면 좌표로 낸다
+    fn read_text(&self, frame: &Frame, language: Option<&str>) -> Result<OcrOut, OpError>;
+    /// 글자 읽기가 아는 언어들
+    fn ocr_languages(&self) -> Vec<String>;
+    /// 클립보드의 글. 글이 아닌 것이 들어 있으면 None
+    fn clipboard_get(&self) -> Result<Option<String>, OpError>;
+    fn clipboard_set(&self, text: &str) -> Result<(), OpError>;
+    /// 프로그램·문서·주소를 연다
+    fn launch(&self, args: LaunchArgs) -> OpResult;
+    /// 영상 파일을 쓰기 시작한다
+    fn recorder(&self, path: &str, w: i32, h: i32, fps: u32) -> Result<Box<dyn Recorder + Send>, OpError>;
+    //#endregion
 }
 
 #[cfg(windows)]
 mod win_capture;
+#[cfg(windows)]
+mod win_extra;
 #[cfg(windows)]
 mod windows;
 

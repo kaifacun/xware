@@ -17,9 +17,9 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use xware_proto::{Button, ClickArgs, DragArgs, KeyArgs, MoveArgs, OpError, Rect, ScrollArgs, TypeArgs, WindowSetArgs};
+use xware_proto::{Button, ClickArgs, DragArgs, KeyArgs, LaunchArgs, MoveArgs, OpError, Rect, ScrollArgs, TypeArgs, WindowSetArgs};
 
-use super::{win_capture, Desktop, Element, Elements, OpResult, Win};
+use super::{win_capture, win_extra, Desktop, Element, Elements, OcrOut, OpResult, Recorder, Win};
 use crate::vision::{Frame, Settled};
 
 pub struct WindowsDesktop;
@@ -363,6 +363,24 @@ fn bstr(r: windows::core::Result<BSTR>) -> String {
 //#endregion
 
 impl Desktop for WindowsDesktop {
+    fn read_text(&self, frame: &Frame, language: Option<&str>) -> Result<OcrOut, OpError> {
+        win_extra::read_text(frame, language)
+    }
+    fn ocr_languages(&self) -> Vec<String> {
+        win_extra::ocr_languages()
+    }
+    fn clipboard_get(&self) -> Result<Option<String>, OpError> {
+        win_extra::clipboard_get()
+    }
+    fn clipboard_set(&self, text: &str) -> Result<(), OpError> {
+        win_extra::clipboard_set(text)
+    }
+    fn launch(&self, args: LaunchArgs) -> OpResult {
+        win_extra::launch(args)
+    }
+    fn recorder(&self, path: &str, w: i32, h: i32, fps: u32) -> Result<Box<dyn Recorder + Send>, OpError> {
+        win_extra::recorder(path, w, h, fps)
+    }
     fn info(&self) -> OpResult {
         let v = virtual_screen();
         let (dpi, awareness) = unsafe { (GetDpiForSystem(), GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()).0) };

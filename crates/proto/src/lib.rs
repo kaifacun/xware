@@ -242,6 +242,77 @@ pub struct SceneArgs {
     /// 창 그림 위에 번호를 그려 함께 준다
     #[serde(default)]
     pub marks: bool,
+    /// 화면의 글자를 읽어(OCR) 글줄도 과녁으로 싣는다 — 접근성으로 드러난 것이 없는 창을 위한 길
+    #[serde(default)]
+    pub ocr: bool,
+}
+
+/// 화면의 글자를 읽는다(OCR). 접근성 나무가 비어 있는 창(게임·직접 그리는 앱·원격 화면)에서 쓴다
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadTextArgs {
+    pub region: Option<Rect>,
+    /// `"foreground"` 이거나 창 손잡이. region 과 함께 주지 않는다. 둘 다 없으면 화면 전체
+    pub window: Option<serde_json::Value>,
+    /// 이 글이 든 줄만 (대소문자 무시)
+    pub query: Option<String>,
+    /// 읽을 언어(예: "ko", "en-US"). 비우면 사용자 언어. 한 번에 한 언어만 읽는다
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipboardSetArgs {
+    pub text: String,
+}
+
+/// 프로그램·문서·주소를 연다 (탐색기에서 두 번 누른 것과 같다)
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchArgs {
+    /// 실행 파일·문서·폴더의 경로, PATH 에 있는 이름, 또는 URL
+    pub path: String,
+    /// 프로그램에 넘길 인자 한 줄
+    pub args: Option<String>,
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileWriteArgs {
+    pub path: String,
+    /// base64
+    pub data: String,
+    /// 이어 붙인다(큰 파일을 조각으로 보낼 때 둘째 조각부터)
+    #[serde(default)]
+    pub append: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileReadArgs {
+    pub path: String,
+    #[serde(default)]
+    pub offset: u64,
+    pub max_bytes: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileListArgs {
+    pub path: String,
+}
+
+/// 화면을 영상 파일로 녹화한다(게스트 안에 쓴다)
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecordArgs {
+    /// 게스트 안의 파일 경로(.mp4). 비우면 요원 폴더 아래에 이름을 지어 쓴다
+    pub path: Option<String>,
+    pub region: Option<Rect>,
+    pub fps: Option<u32>,
+    pub max_seconds: Option<u64>,
+    pub max_width: Option<i32>,
 }
 
 /// 요원 안에서 기다린다. 준 조건이 **전부** 참이 될 때까지
@@ -267,4 +338,4 @@ pub struct WaitArgs {
 }
 
 /// 요원이 아는 일의 이름. 맥 쪽이 이 목록으로 도구를 세운다
-pub const OPS: &[&str] = &["info", "windows", "screenshot", "observe", "focus", "move", "click", "scroll", "drag", "type", "key", "scene", "wait_for", "window_set", "bench", "sessions", "release", "session_gone", "shutdown"];
+pub const OPS: &[&str] = &["info", "windows", "screenshot", "observe", "focus", "move", "click", "scroll", "drag", "type", "key", "scene", "wait_for", "window_set", "bench", "read_text", "clipboard_get", "clipboard_set", "launch", "file_write", "file_read", "file_list", "record_start", "record_stop", "record_status", "sessions", "release", "session_gone", "shutdown"];

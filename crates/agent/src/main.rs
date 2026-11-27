@@ -5,6 +5,7 @@
 //! ★ 이 파일에는 OS 가 없다 — 윈도우든 우분투든 같은 통로·같은 인증·같은 줄 세우기를 쓴다.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod extra;
 mod ops;
 mod platform;
 mod vision;
@@ -36,7 +37,7 @@ fn log(line: &str) {
 /// 손을 쥐고, 이만큼 가만히 있으면 저절로 놓는다. 쥔 동안 다른 세션의 손짓은 `desktop_busy` 로
 /// **누가 쥐었는지와 함께** 돌려보낸다. 사람(사용자)의 손은 막지 못하고 막지도 않는다.
 const LEASE_IDLE: Duration = Duration::from_secs(20);
-const INPUT_OPS: &[&str] = &["move", "click", "scroll", "drag", "type", "key", "window_set"];
+const INPUT_OPS: &[&str] = &["move", "click", "scroll", "drag", "type", "key", "window_set", "launch"];
 
 #[derive(Default)]
 struct Lease(Option<(String, Instant)>);
@@ -105,6 +106,22 @@ fn dispatch(desktop: &dyn platform::Desktop, scenes: &Mutex<ops::SceneStore>, op
         "type" => desktop.type_text(args(a)?),
         "key" => desktop.key(args(a)?),
         "window_set" => desktop.window_set(args(a)?),
+        "launch" => desktop.launch(args(a)?),
+        "read_text" => extra::read_text(desktop, args(a)?),
+        "clipboard_get" => Ok(match desktop.clipboard_get()? {
+            Some(text) => json!({ "text": text, "chars": text.chars().count() }),
+            None => json!({ "text": null, "note": "The clipboard holds no text (it is empty or holds a picture or files)." }),
+        }),
+        "clipboard_set" => {
+            let a: xware_proto::ClipboardSetArgs = args(a)?;
+            desktop.clipboard_set(&a.text)?;
+            Ok(json!({ "set": true, "chars": a.text.chars().count() }))
+        }
+        "file_write" => extra::file_write(args(a)?),
+        "file_read" => extra::file_read(args(a)?),
+        "file_list" => extra::file_list(args(a)?),
+        "record_stop" => extra::record_stop(),
+        "record_status" => extra::record_status(),
         other => Err(OpError::new("unknown_op", format!("This agent has no operation named {other:?}. It knows: {}.", xware_proto::OPS.join(", ")))),
     }
 }
@@ -199,6 +216,9 @@ fn session(config: &Config, lease: &Arc<Mutex<Lease>>, gesture: &Arc<Mutex<()>>,
                             let d = platform::desktop()?;
                             let d = d.as_ref();
                             if !is_input {
+                                if op == "record_start" {
+                                    return extra::record_start(d, args(a)?, &session, &dir());
+                                }
                                 return dispatch(d, &scenes, &op, a);
                             }
                             //#region 손짓: 번호를 좌표로 → 하기 → 지켜보고 결과를 함께 낸다
