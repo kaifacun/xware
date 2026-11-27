@@ -6,7 +6,7 @@
 
 X Ware is an [MCP](https://modelcontextprotocol.io) server for macOS + VMware Fusion. An agent such as Claude Code calls its tools; a small program inside the guest turns them into real mouse and keyboard input.
 
-> **Status: early.** Windows guests work end to end. Linux guests, GPU capture, recording, OCR and the installer UI are not done. Everything below says plainly what was measured and what was not. Code comments and the design notes in [`.plan/xware.md`](.plan/xware.md) are in Korean.
+> **Status: early.** Windows guests work end to end, including UAC prompts, the sign-in screen after a reboot, OCR, recording and a status app. Linux guests are not done. Everything below says plainly what was measured and what was not. Code comments and the design notes in [`.plan/xware.md`](.plan/xware.md) are in Korean.
 
 ## How it fits together
 
@@ -21,8 +21,10 @@ A one-page illustrated version (Korean): [`docs/architecture.html`](docs/archite
 │  xware-mcp ── hub.sock (0600) ── hub ◄───────┼── TCP ─┼── xware-agent.exe            │
 │      │                         (one, long-   │ 47810  │   (dials out to the host)    │
 │      │                          lived)       │        │                              │
-│      └── vmrun ──────────────────────────────┼────────┼─► power, snapshots,          │
-│          (slow: seconds per call)            │        │   planting the agent         │
+│      ├── vmrun ──────────────────────────────┼────────┼─► power, snapshots,          │
+│      │   (slow: seconds per call)            │        │   installing the agent       │
+│      └── vmcli (keyboard + screenshot from   ┼────────┼─► UAC prompt, lock screen,   │
+│          outside the VM)                     │        │   sign-in screen             │
 └──────────────────────────────────────────────┘        └──────────────────────────────┘
 ```
 
@@ -32,14 +34,18 @@ A one-page illustrated version (Korean): [`docs/architecture.html`](docs/archite
 | hub | The same executable in `hub` mode. Started automatically, outlives sessions. Guest agents connect to it; every session on the Mac reaches every VM through it. |
 | `xware-agent` | Runs inside the guest. Captures the screen, injects input (`SendInput`), reads the UI Automation tree. |
 | `vmrun` | VMware's own CLI. Used only for power, snapshots and installing the agent, because each call takes seconds. |
+| `vmcli` | VMware's other CLI. Sends keys and takes screenshots from outside the guest, so it reaches the screens the agent cannot: UAC prompts, the lock screen, the sign-in screen. |
+| X Ware app | A small Tauri window: setup doctor, live screen, VM state, one-click MCP registration, credentials. It only calls `xware-mcp`. |
 
 Why the agent dials out instead of listening: measured on a stock setup, a listening agent was blocked twice — by the Windows Firewall prompt in the guest, and by macOS refusing local-network connections from non-Apple binaries. The outbound direction needed no approval on either side.
 
 ## Tools
 
-**Desktop** (through the agent, tens to hundreds of ms): `desktop_info` `windows` `scene` `screenshot` `observe` `wait_for` `focus` `click` `hover` `scroll` `drag` `type_text` `press_key` `window_set` `agent_bench` `sessions` `release`
+**Setup**: `doctor` — checks the whole chain (Fusion, VM, credentials, power, VMware Tools, sign-in, guest agent), fixes what it can with `fix: true`, and returns exact steps for the rest. Start here.
 
-**Host** (through vmrun, seconds): `host_status` `vm_state` `vm_start` `vm_stop` `vm_suspend` `vm_screenshot` `snapshot_list` `snapshot_create` `snapshot_revert` `snapshot_delete` `agent_install`
+**Desktop** (through the agent, tens to hundreds of ms): `desktop_info` `windows` `scene` `screenshot` `observe` `read_text` `wait_for` `focus` `click` `hover` `scroll` `drag` `type_text` `press_key` `window_set` `launch` `clipboard_get` `clipboard_set` `file_put` `file_get` `file_list` `record_start` `record_stop` `record_status` `agent_bench` `sessions` `release`
+
+**Host** (from outside the VM): `host_status` `vm_state` `vm_start` `vm_stop` `vm_suspend` `vm_screenshot` `vm_key` `vm_type` `vm_login` `snapshot_list` `snapshot_create` `snapshot_revert` `snapshot_delete` `agent_install`
 
 Built so that a model needs **one turn per step**:
 
@@ -47,6 +53,9 @@ Built so that a model needs **one turn per step**:
 - **Every gesture reports what it caused.** The agent watches the screen until it settles and returns what changed, which windows opened or closed and what is in front — in the same result. `see` adds a crop of the change, `targets` the next scene, `until` waits for the window or text the gesture is supposed to bring about.
 - **No fixed sleeps.** `wait_for` runs inside the guest and returns the moment its condition holds.
 - **GPU capture when available** (DXGI Desktop Duplication, 24–66 ms for a full 2152×1352 frame under emulation), GDI otherwise; `agent_bench` says which and why.
+
+- **OCR for windows that expose nothing.** `read_text` and `scene` with `ocr: true` return visible text with exact coordinates, using the OCR that ships in Windows.
+- **The secure desktop is handled from outside.** When a UAC prompt or the sign-in screen is up, `screenshot` returns a picture taken by the host instead, `vm_key` answers the prompt (`alt+y`), and `vm_login` signs in after a reboot without the password passing through the model.
 
 Measured with these tools only, no screenshots: open Notepad, write, Save As, close — 6 calls, 9.3 s. Tile three windows and minimize two — 6 calls, 3.1 s.
 
@@ -61,28 +70,33 @@ Design rules the tools follow:
 
 ## Build
 
-Requires Rust, macOS, VMware Fusion, and for the Windows agent a MinGW cross toolchain (`brew install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`).
+Requires Rust, macOS, VMware Fusion, and for the Windows agent a MinGW cross toolchain (`brew install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`). No Node.js anywhere.
 
 ```sh
 cargo build --release -p xware-mcp
 cargo build --release --target x86_64-pc-windows-gnu -p xware-agent
+scripts/bundle-app.sh        # optional: X Ware.app with the server and the agent inside
 ```
 
 ## Use
 
-1. **Credentials.** `vmrun` needs the guest account (and the VM password if the VM is encrypted). Provide them as environment variables, through a dotenv file (see [`.env.example`](.env.example)), or in the macOS keychain under service `xware`. They are never returned by a tool or written to a log.
-2. **Register** the server with your agent, for example:
+1. **Register** the server with your agent (the app has a button for Claude Code):
    ```sh
-   claude mcp add xware -s user -- /absolute/path/to/target/release/xware-mcp
+   claude mcp add --scope user xware -- /absolute/path/to/xware-mcp
    ```
-3. **Install the agent** into a running, logged-in Windows guest: call the `agent_install` tool. It copies four files to `C:\xware` and starts the agent, which then calls in to the Mac.
-4. Call `desktop_info`, then `screenshot`, and go.
+2. **Run the doctor.** Ask the agent to call `doctor`, or run it yourself:
+   ```sh
+   xware-mcp doctor          # what is missing, and how to fix it
+   xware-mcp doctor --fix    # also start the VM, sign in, install the guest agent
+   ```
+   It tells you exactly what a person has to do (install Fusion, create a Windows VM, store credentials) and does the rest.
+3. **Credentials** go in the macOS keychain (service `xware`) through the app, or with the commands the doctor prints. Environment variables and a dotenv file also work (see [`.env.example`](.env.example)). They are never returned by a tool or written to a log.
+4. Ask for what you want done in the VM.
 
 You can also call any tool by hand, without an agent:
 
 ```sh
 xware-mcp call host_status
-xware-mcp call agent_install
 xware-mcp call screenshot '{"region":{"x":0,"y":0,"w":800,"h":400}}' --image shot.jpg
 XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
 ```
@@ -92,16 +106,19 @@ XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
 - The guest agent opens no port. It connects out to the hub and both sides prove they hold a per-VM token (HMAC challenge–response) before anything else is exchanged; the token itself is never sent.
 - The hub accepts agent connections only from VMware's virtual networks, and sessions only through a `0600` Unix socket.
 - Irreversible host actions (`vm_stop`, `snapshot_revert`, `snapshot_delete`) are written to a journal before they are sent and are never retried automatically.
+- Passwords never pass through the model: `vm_login` reads the guest password from the credential store on the Mac and refuses to type unless the guest is at the sign-in screen.
 - X Ware gives an agent the same reach a person at that keyboard has. Use a VM you can afford to lose, and take a snapshot first.
 
 ## Known limits
 
 - The agent is built for x86-64 Windows. On an ARM64 guest it runs under emulation (that is where the timings in the notes come from). A native ARM64 build has not been made.
-- The agent runs as a normal user, so it cannot see or click a UAC prompt or the lock screen (they live on the secure desktop), and input it sends to windows running as administrator may be dropped (not measured). The host has a second route that does reach the secure desktop — VMware's `vmcli MKS` captured a UAC prompt and answered it from outside the VM — but it is not wrapped as a tool yet.
-- Only tested at 100% display scale, on one monitor, with one VM.
-- `vmrun` takes passwords as command-line arguments, so they are visible in `ps` on the Mac while a call runs.
-- Not implemented: Linux guests, screen recording, OCR, clipboard, file transfer, autostart verification.
-- There is no status/installer app yet. An Electron prototype existed in the first commit and was removed; a Rust (Tauri) app is planned.
+- The agent runs as a normal user. While a window running as administrator is in front, Windows silently drops the agent's mouse and keyboard input; the tools detect this and return `input_blocked`. Such windows can still be seen (screenshot, OCR) and driven by keyboard from outside with `vm_key`, but not by mouse.
+- `vm_key` / `vm_type` / `vm_login` send US-layout key codes. There is no mouse on that path.
+- Recording uses a hardware H.264 encoder only if the guest has one; a VMware guest we measured had none, so encoding was software and dropped frames at 8 fps under emulation.
+- Measured at 100% and 200% display scale, on one monitor, with one VM. Not measured: 125%/150%, several monitors, two VMs at once, macOS firewall on.
+- `vmrun` takes passwords as command-line arguments and `vm_login` sends the password as individual key codes through `vmcli` arguments, so they are visible in `ps` on the Mac while a call runs.
+- Not implemented: Linux guests.
+- The app bundle is not signed or notarized.
 
 ## License
 
