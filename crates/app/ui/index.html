@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X Ware</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --line: #e3e6eb; --text: #14181f; --dim: #667085;
+    --ok: #12805c; --warn: #b45309; --bad: #c0362c; --accent: #2457d6; --chip: #eef1f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111418; --panel: #191d23; --line: #2a3038; --text: #e8ebf0; --dim: #98a2b3;
+      --ok: #3ecf9a; --warn: #f0b354; --bad: #ff7b6e; --accent: #7aa2ff; --chip: #232931; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, "Apple SD Gothic Neo", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header img { width: 36px; height: 36px; border-radius: 8px; }
+  header h1 { font-size: 17px; margin: 0; }
+  header .sub { color: var(--dim); font-size: 12px; }
+  header .spacer { flex: 1; }
+  main { padding: 20px; max-width: 980px; margin: 0 auto; display: grid; gap: 16px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  h2 { font-size: 13px; letter-spacing: .04em; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+  .row { display: grid; grid-template-columns: 18px 190px 1fr auto; gap: 10px; align-items: start; padding: 8px 0; border-top: 1px solid var(--line); }
+  .row:first-of-type { border-top: 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; background: var(--dim); }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+  .what { font-weight: 600; }
+  .found { color: var(--dim); overflow-wrap: anywhere; }
+  button { font: inherit; padding: 5px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--chip); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  code, .mono { font: 12px/1.5 ui-monospace, Menlo, monospace; }
+  pre { margin: 6px 0 0; padding: 10px 12px; background: var(--chip); border-radius: 8px; overflow-x: auto; }
+  .vm { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-top: 10px; }
+  .vm h3 { margin: 0 0 6px; font-size: 15px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .chip { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--dim); font-weight: 500; }
+  .chip.ok { color: var(--ok); } .chip.bad { color: var(--bad); } .chip.warn { color: var(--warn); }
+  .kv { display: grid; grid-template-columns: 150px 1fr; gap: 2px 10px; color: var(--dim); }
+  .kv b { color: var(--text); font-weight: 500; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .shot { margin-top: 10px; max-width: 100%; border-radius: 8px; border: 1px solid var(--line); display: block; }
+  form { display: grid; grid-template-columns: 170px 1fr; gap: 8px 10px; align-items: center; max-width: 560px; }
+  input { font: inherit; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; }
+  .msg { margin-top: 8px; color: var(--dim); overflow-wrap: anywhere; }
+  .msg.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <img src="logo.png" alt="">
+  <div><h1>X Ware</h1><div class="sub">VMware Fusion 의 가상 머신을 에이전트가 사람처럼 몰게 한다</div></div>
+  <div class="spacer"></div>
+  <span class="sub" id="stamp"></span>
+  <button id="refresh">다시 재기</button>
+</header>
+<main>
+  <section><h2>준비 점검</h2><div id="checks">재는 중…</div></section>
+  <section><h2>가상 머신</h2><div id="vms"></div></section>
+  <section>
+    <h2>자격증명 (이 Mac 의 키체인에 저장)</h2>
+    <form id="creds">
+      <label>게스트 사용자 이름</label><input name="user" autocomplete="off">
+      <label>게스트 비밀번호</label><input name="pass" type="password" autocomplete="off">
+      <label>VM 암호화 비밀번호</label><input name="encryption" type="password" autocomplete="off">
+      <span></span><div><button class="primary" type="submit">저장</button> <span class="sub">빈 칸은 바꾸지 않는다. 값은 화면에 다시 나오지 않는다.</span></div>
+    </form>
+    <div class="msg" id="credsMsg"></div>
+  </section>
+  <section>
+    <h2>에이전트에 연결 (MCP)</h2>
+    <div id="mcp"></div>
+  </section>
+</main>
+<script>
+//#region 뼈대
+const invoke = window.__TAURI__.core.invoke;
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') n.className = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else if (v !== false && v != null) n.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  return n;
+};
+const failed = (v) => v && v.error ? `${v.error}: ${v.message || ''}` : null;
+let last = null;
+const shots = new Set();
+//#endregion
+
+//#region 준비 점검 — 줄마다 잰 값과, 고칠 수 있으면 단추
+function row(level, what, found, fix) {
+  return el('div', { class: 'row' }, el('span', { class: `dot ${level}` }), el('span', { class: 'what' }, what), el('span', { class: 'found' }, found), fix || el('span'));
+}
+
+function renderChecks(p) {
+  const s = p.status || {};
+  const box = $('checks');
+  box.replaceChildren();
+  const statusError = failed(s);
+  if (!p.mcpPath) box.append(row('bad', 'X Ware 서버', 'xware-mcp 실행 파일을 찾지 못했다. cargo build --release -p xware-mcp 로 짓는다.'));
+  else if (statusError) box.append(row('bad', 'X Ware 서버', statusError));
+  else box.append(row('ok', 'X Ware 서버', p.mcpPath));
+
+  const f = s.fusion || {};
+  box.append(row(f.installed ? 'ok' : 'bad', 'VMware Fusion', f.installed ? `설치됨 · ${f.version || '판본 모름'} · vmrun ${f.vmrunVersion || '?'}` : '설치되어 있지 않다. /Applications/VMware Fusion.app 이 없다.'));
+  box.append(row(p.vmrun && p.vmcli ? 'ok' : 'bad', 'vmrun · vmcli', `vmrun ${p.vmrun ? '있음' : '없음'} · vmcli ${p.vmcli ? '있음' : '없음'} (전원·스냅샷, 그리고 UAC·로그인 화면용 바깥 키보드)`));
+
+  const vms = s.vms || [];
+  box.append(row(vms.length ? (vms.every((v) => v.present) ? 'ok' : 'warn') : 'bad', '가상 머신', vms.length ? vms.map((v) => `${v.displayName}${v.present ? '' : ' (파일이 그 자리에 없다 — 외장 디스크?)'}`).join(' · ') : 'Fusion 보관함에 가상 머신이 없다.'));
+
+  const c = s.credentials || {};
+  const src = { env: '환경 변수', env_file: 'env 파일', keychain: '키체인', none: '없음' };
+  box.append(row(c.guest && c.guest !== 'none' ? 'ok' : 'bad', '게스트 계정', `출처: ${src[c.guest] || '모름'} — 요원 심기와 로그인에 쓴다`));
+  box.append(row(c.encryption && c.encryption !== 'none' ? 'ok' : 'warn', 'VM 암호화 비밀번호', `출처: ${src[c.encryption] || '모름'} — 암호화된 VM 에만 필요하다`));
+
+  box.append(row(p.agentExe ? 'ok' : 'bad', '요원 프로그램 (Windows)', p.agentExe || '찾지 못했다. cargo build --release --target x86_64-pc-windows-gnu -p xware-agent 로 짓는다.'));
+
+  const hub = s.hub;
+  box.append(row(hub ? 'ok' : 'warn', '허브', hub ? `돌고 있다 (포트 ${hub.port ?? '?'}) · 붙은 요원 ${(hub.agents || []).length}` : (s.hubUnknown || '아직 뜨지 않았다(첫 호출 때 스스로 뜬다)')));
+
+  box.append(row(p.firewall === 'off' ? 'ok' : p.firewall === 'on' ? 'warn' : 'warn', 'macOS 방화벽',
+    p.firewall === 'off' ? '꺼져 있다 — 요원이 걸어 오는 것을 막지 않는다'
+    : p.firewall === 'on' ? '켜져 있다 — 요원이 못 붙으면 xware-mcp 의 들어오는 연결을 허용해야 한다(켜진 상태에서는 재어 보지 못했다)'
+    : '상태를 읽지 못했다'));
+
+  const reg = p.registeredIn || [];
+  box.append(row(reg.length ? 'ok' : 'warn', '에이전트 등록', reg.length ? `등록됨: ${reg.join(', ')}` : '어느 에이전트 설정에도 xware-mcp 가 보이지 않는다 — 아래 「에이전트에 연결」을 본다'));
+}
+//#endregion
+
+//#region 가상 머신 카드
+async function act(action, vm, button) {
+  const text = button.textContent;
+  button.disabled = true;
+  button.textContent = '하는 중…';
+  const r = await invoke('act', { action, vm });
+  button.textContent = text;
+  button.disabled = false;
+  const note = button.closest('.vm').querySelector('.msg');
+  const err = failed(r);
+  note.className = `msg ${err ? 'bad' : ''}`;
+  note.textContent = err || JSON.stringify(r);
+  refresh();
+}
+
+async function drawShot(vm, img) {
+  const r = await invoke('screen', { vm });
+  if (r.data) { img.src = `data:image/jpeg;base64,${r.data}`; img.title = r.source ? 'VM 바깥에서 찍었다 (요원이 못 보는 화면)' : '요원이 찍었다'; }
+}
+
+function renderVms(p, details) {
+  const s = p.status || {};
+  const connected = new Set(((s.hub || {}).agents || []).map((a) => a.vm));
+  const box = $('vms');
+  box.replaceChildren();
+  for (const v of s.vms || []) {
+    const d = details[v.vmx] || {};
+    const st = d.state || {};
+    const power = st.power || (v.running ? 'running' : 'off');
+    const on = connected.has(v.vmKey);
+    const desk = d.desktop && !d.desktop.error ? d.desktop : null;
+    const card = el('div', { class: 'vm' });
+    card.append(el('h3', {}, v.displayName,
+      el('span', { class: `chip ${power === 'running' ? 'ok' : 'warn'}` }, { running: '켜짐', suspended: '일시중단', off: '꺼짐' }[power] || power),
+      el('span', { class: `chip ${on ? 'ok' : v.agentTokenPresent ? 'bad' : 'warn'}` }, on ? '요원 연결됨' : v.agentTokenPresent ? '요원이 붙지 않았다' : '요원을 심지 않았다')));
+    const kv = el('div', { class: 'kv' });
+    const put = (k, val) => { if (val != null && val !== '') kv.append(el('span', {}, k), el('b', {}, String(val))); };
+    put('vmx', v.vmx);
+    put('게스트 OS', st.guestOS);
+    put('네트워크', st.network);
+    put('암호화', st.encrypted == null ? null : st.encrypted ? '예' : '아니오');
+    put('스냅샷', st.snapshots ? (st.snapshots.length ? st.snapshots.join(', ') : '없음 — 되돌아갈 곳이 없다') : null);
+    if (desk) {
+      const scr = desk.screen || {};
+      const prim = scr.primary || {};
+      put('화면', `${prim.w ?? '?'}x${prim.h ?? '?'} · 배율 ${scr.scale != null ? Math.round(scr.scale * 100) + '%' : '?'} · 모니터 ${scr.monitors ?? '?'} · 캡처 ${desk.capture ?? '?'}`);
+      put('요원', `${desk.agentVersion ?? ''} ${desk.agentArch ?? ''} · 관리자 권한 ${desk.elevated ? '예' : '아니오'}`);
+      put('앞 창', (desk.foreground || {}).title);
+    } else if (d.desktop && d.desktop.error) put('요원', failed(d.desktop));
+    const holder = d.sessions && !d.sessions.error ? d.sessions.driving : null;
+    put('손을 쥔 세션', holder ? (typeof holder === 'string' ? holder : holder.session || JSON.stringify(holder)) : (d.sessions && !d.sessions.error ? '없음' : null));
+    card.append(kv);
+    const actions = el('div', { class: 'actions' });
+    if (power !== 'running') actions.append(el('button', { class: 'primary', onclick: (e) => act('start', v.vmx, e.target) }, power === 'suspended' ? '깨우기' : '켜기'));
+    if (power === 'running') {
+      if (!on) actions.append(el('button', { class: 'primary', onclick: (e) => act('install', v.vmx, e.target) }, '요원 심기 · 다시 띄우기'));
+      if (!on) actions.append(el('button', { onclick: (e) => act('login', v.vmx, e.target) }, '로그인 화면에서 로그인'));
+      if (on) actions.append(el('button', { onclick: (e) => act('install', v.vmx, e.target) }, '요원 새 판으로 갈기'));
+      if (holder) actions.append(el('button', { onclick: (e) => act('release', v.vmx, e.target) }, '손 놓게 하기'));
+      actions.append(el('button', { onclick: (e) => act('suspend', v.vmx, e.target) }, '일시중단'));
+      const img = el('img', { class: 'shot', alt: '' });
+      img.hidden = !shots.has(v.vmx);
+      actions.append(el('button', { onclick: () => { if (shots.has(v.vmx)) { shots.delete(v.vmx); img.hidden = true; } else { shots.add(v.vmx); img.hidden = false; drawShot(v.vmx, img); } } }, '화면 보기'));
+      card.append(actions, img);
+      if (shots.has(v.vmx)) drawShot(v.vmx, img);
+    } else card.append(actions);
+    card.append(el('div', { class: 'msg' }));
+    box.append(card);
+  }
+}
+//#endregion
+
+//#region MCP 연결 안내
+function renderMcp(p) {
+  const path = p.mcpPath || '<xware-mcp 의 경로>';
+  const cmd = `claude mcp add xware -- "${path}"`;
+  const json = JSON.stringify({ mcpServers: { xware: { command: path } } }, null, 2);
+  const copy = (text) => el('button', { onclick: (e) => { navigator.clipboard.writeText(text); e.target.textContent = '복사됨'; setTimeout(() => (e.target.textContent = '복사'), 1200); } }, '복사');
+  $('mcp').replaceChildren(
+    el('div', {}, 'Claude Code: 터미널에서 한 줄. ', copy(cmd)), el('pre', {}, el('code', {}, cmd)),
+    el('div', { style: 'margin-top:12px' }, '그 밖의 MCP 클라이언트(Codex, Cursor 등): 설정에 아래를 넣는다. ', copy(json)), el('pre', {}, el('code', {}, json)),
+    el('div', { class: 'msg' }, '자격증명은 위에서 키체인에 저장하면 서버가 스스로 읽는다. 따로 넘길 것이 없다.'));
+}
+//#endregion
+
+//#region 재기
+let busy = false;
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  try {
+    const p = await invoke('preflight');
+    last = p;
+    renderChecks(p);
+    renderMcp(p);
+    const details = {};
+    renderVms(p, details);
+    await Promise.all(((p.status || {}).vms || []).filter((v) => v.present).map(async (v) => { details[v.vmx] = await invoke('vm_detail', { vm: v.vmx }); }));
+    renderVms(p, details);
+    $('stamp').textContent = `잰 때 ${new Date().toLocaleTimeString()}`;
+  } catch (e) {
+    $('checks').textContent = `점검을 하지 못했다: ${e}`;
+  }
+  busy = false;
+}
+$('refresh').addEventListener('click', refresh);
+$('creds').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const r = await invoke('save_credentials', { user: f.get('user'), pass: f.get('pass'), encryption: f.get('encryption') });
+  const err = failed(r);
+  $('credsMsg').className = `msg ${err ? 'bad' : ''}`;
+  $('credsMsg').textContent = err || (r.saved.length ? `저장했다: ${r.saved.join(', ')}` : '바꾼 것이 없다.');
+  e.target.reset();
+  refresh();
+});
+refresh();
+setInterval(refresh, 15000);
+//#endregion
+</script>
+</body>
+</html>

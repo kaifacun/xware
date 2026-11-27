@@ -79,3 +79,13 @@ pub fn scrub(text: &str, c: &Creds) -> String {
     }
     out
 }
+
+/// 키체인에 적는다(상태 앱의 「저장」). `account` 는 `guest-user`·`guest-pass`·`encryption-pass` 중 하나.
+/// ⚠️ `security` 가 값을 명령줄 인자로 받는다 — 도는 짧은 동안 같은 컴퓨터의 `ps` 에 보인다
+pub fn save(account: &str, value: &str) -> Result<(), String> {
+    if !matches!(account, "guest-user" | "guest-pass" | "encryption-pass") {
+        return Err(format!("unknown credential {account:?}"));
+    }
+    let out = Command::new("/usr/bin/security").args(["add-generic-password", "-U", "-s", "xware", "-a", account, "-w", value]).output().map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+}

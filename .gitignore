@@ -10,3 +10,4 @@ agent-token
 *.key
 
 .DS_Store
+crates/app/gen/
