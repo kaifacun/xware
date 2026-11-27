@@ -50,6 +50,7 @@ const CHECKS = {
   agent: { title: '게스트 에이전트', ok: '연결되었습니다.', fail: '게스트 에이전트가 연결되어 있지 않습니다.' },
   capture: { title: '화면 캡처', warn: 'GPU 캡처를 사용할 수 없어 느린 방식으로 동작합니다.' },
   firewall: { title: 'macOS 방화벽', warn: '방화벽이 켜져 있습니다. 에이전트가 연결되지 않으면 xware-mcp의 수신 연결을 허용하세요.' },
+  agentbuild: { title: '게스트 에이전트 버전', warn: '게스트에서 실행 중인 에이전트가 이 X Ware에 포함된 것과 다른 빌드입니다. [자동 해결]로 업데이트하세요.' },
   hostkeys: { title: '호스트 키 입력', warn: '일시 중지 후 재개한 VM에서는 UAC·잠금 화면용 키 입력이 전달되지 않습니다. 게스트를 다시 시작하면 복구됩니다.' },
   snapshot: { title: '스냅샷', warn: '스냅샷이 없어 문제가 생겼을 때 되돌릴 수 없습니다.', action: 'snapshot', actionLabel: '스냅샷 만들기' },
 };
@@ -248,10 +249,13 @@ function renderConnect() {
   const path = p.mcpPath || '<xware-mcp 경로>';
   $('cmdClaude').textContent = `claude mcp add --scope user xware -- "${path}"`;
   $('cmdJson').textContent = JSON.stringify({ mcpServers: { xware: { command: path } } }, null, 2);
-  const reg = (p.registeredIn || []).length > 0;
+  // 「등록됨」은 Claude Code 에 **이 앱의 서버 경로**가 등록되어 있을 때만이다
+  const r = p.registeredIn || {};
+  const reg = r.claude === 'this';
   $('regChip').className = `chip ${reg ? 'ok' : 'warn'}`;
-  $('regChip').textContent = reg ? '등록됨' : '등록 안 됨';
-  $('regBtn').textContent = reg ? '다시 등록' : 'Claude Code에 등록';
+  $('regChip').textContent = reg ? '등록됨' : r.claude === 'other' ? '다른 경로로 등록됨' : '등록 안 됨';
+  $('regChip').title = r.claude === 'other' ? `현재 등록된 경로: ${r.claudePath}` : '';
+  $('regBtn').textContent = reg ? '다시 등록' : r.claude === 'other' ? '이 앱으로 다시 등록' : 'Claude Code에 등록';
   $('regBtn').className = `btn ${reg ? '' : 'primary'}`;
 }
 
@@ -267,13 +271,37 @@ function renderSettings() {
   const rows = [
     ['VMware Fusion', f.installed ? `${f.version || ''} (vmrun ${f.vmrunVersion || '?'})` : '설치되지 않음'],
     ['MCP 서버', p.mcpPath || '찾을 수 없음'],
-    ['게스트 에이전트 (Windows)', p.agentExe || '찾을 수 없음'],
+    ['게스트 에이전트 (Windows)', (p.agents || []).length ? p.agents.join(' · ') : '찾을 수 없음'],
     ['허브', hub ? `실행 중 · 포트 ${hub.port} · 연결된 에이전트 ${(hub.agents || []).length}개` : '실행 전 (첫 호출 시 자동 시작)'],
     ['macOS 방화벽', p.firewall === 'on' ? '켜짐' : p.firewall === 'off' ? '꺼짐' : '확인할 수 없음'],
   ];
   $('components').replaceChildren(...rows.flatMap(([k, v]) => [el('span', { class: 'k' }, k), el('span', { class: 'v' }, v)]));
   $('ver').textContent = `버전 ${p.version || ''}`;
+  $('updateCheck').hidden = !state.updateConfigured;
 }
+//#endregion
+
+//#region 업데이트 — 확인은 스스로 하되, 내려받기와 설치는 사용자가 누를 때만
+async function checkUpdate(manual) {
+  const u = await invoke('update_check');
+  state.updateConfigured = !!u.configured;
+  $('updateCheck').hidden = !u.configured;
+  const box = $('updateBox');
+  if (u.error) { box.hidden = true; if (manual) toast(`업데이트를 확인하지 못했습니다: ${u.error.message}`, true); return; }
+  if (!u.available) { box.hidden = true; if (manual) toast(u.configured ? `최신 버전입니다 (${u.current}).` : '이 빌드에는 업데이트 주소가 설정되어 있지 않습니다.'); return; }
+  box.hidden = false;
+  $('updateText').textContent = u.blocked ? `새 버전 ${u.latest} — ${u.blocked.message}` : `새 버전 ${u.latest} 사용 가능${u.notes ? ' · ' + u.notes : ''}`;
+  $('updateBtn').hidden = !!u.blocked;
+  if (manual) toast(`새 버전 ${u.latest}이 있습니다.`);
+}
+$('updateCheck').addEventListener('click', () => checkUpdate(true));
+$('updateBtn').addEventListener('click', async (e) => {
+  toast('업데이트를 내려받아 검증합니다. 완료되면 앱이 다시 시작됩니다.');
+  const r = await busy(e.currentTarget, () => invoke('update_install'));
+  if (errorOf(r)) toast(`업데이트하지 못했습니다: ${errorOf(r)}`, true);
+});
+setTimeout(() => checkUpdate(false), 20000);
+setInterval(() => checkUpdate(false), 6 * 3600 * 1000);
 //#endregion
 
 //#region 새로고침과 이동

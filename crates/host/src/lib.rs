@@ -5,6 +5,7 @@ pub mod fusion;
 pub mod hub;
 pub mod mks;
 pub mod store;
+pub mod update;
 
 /// 실패의 이름과 글. 이름이 부른 쪽의 다음 행동을 고른다
 #[derive(Debug, Clone)]

@@ -43,6 +43,14 @@ pub fn build_id() -> String {
     .clone()
 }
 
+/// 세션(MCP 서버·앱)과 허브가 주고받는 말의 판. 이 수가 다르면 서로 알아듣지 못한다
+pub const HUB_PROTOCOL: u32 = 1;
+
+/// 이 실행 파일을 빌드한 때(유닉스 초). 더 새 빌드가 허브를 맡는다
+pub fn build_epoch() -> u64 {
+    env!("XWARE_BUILD_EPOCH").parse().unwrap_or(0)
+}
+
 pub fn socket_path() -> PathBuf {
     store::root().join("hub.sock")
 }
@@ -189,8 +197,8 @@ fn serve_client(stream: UnixStream, links: Links, ids: Arc<AtomicU64>, build: Ar
         let fail = |code: &str, message: String| json!({ "id": id, "ok": false, "error": { "code": code, "message": message } });
         let reply = match op {
             "hub_info" => {
-                let agents: Vec<Value> = links.lock().unwrap().iter().map(|(vm, l)| json!({ "vm": vm, "peer": l.peer, "connectedSecs": l.since.elapsed().as_secs(), "os": l.info.get("os"), "arch": l.info.get("arch"), "agentVersion": l.info.get("agentVersion") })).collect();
-                json!({ "id": id, "ok": true, "result": { "version": VERSION, "build": build.as_str(), "pid": std::process::id(), "port": HUB_PORT, "agents": agents } })
+                let agents: Vec<Value> = links.lock().unwrap().iter().map(|(vm, l)| json!({ "vm": vm, "peer": l.peer, "connectedSecs": l.since.elapsed().as_secs(), "os": l.info.get("os"), "arch": l.info.get("arch"), "agentVersion": l.info.get("agentVersion"), "agentBuild": l.info.get("build") })).collect();
+                json!({ "id": id, "ok": true, "result": { "version": VERSION, "build": build.as_str(), "epoch": build_epoch(), "hubProtocol": HUB_PROTOCOL, "pid": std::process::id(), "port": HUB_PORT, "agents": agents } })
             }
             "hub_exit" => {
                 let _ = writeln!(writer, "{}", json!({ "id": id, "ok": true, "result": { "exiting": true } }));

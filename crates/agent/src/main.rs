@@ -23,6 +23,20 @@ use xware_proto::{auth, OpError, Request, Response, HELLO_TIMEOUT_MS, MAX_REQUES
 fn dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| PathBuf::from("."))
 }
+/// 이 실행 파일 내용의 지문(FNV-1a 64). 맥 쪽이 「지금 도는 에이전트가 내가 가진 것과 같은 빌드인가」를 견준다
+fn own_fingerprint() -> String {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let bytes = std::env::current_exe().ok().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in &bytes {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        format!("{h:016x}")
+    })
+    .clone()
+}
 fn log(line: &str) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir().join("agent.log")) {
@@ -161,7 +175,7 @@ fn session(config: &Config, lease: &Arc<Mutex<Lease>>, gesture: &Arc<Mutex<()>>,
     //#region 서로 증명 — 허브가 토큰을 쥐었음을 보기 전에는 아무 일도 받지 않는다
     let _ = reader.get_ref().set_read_timeout(Some(Duration::from_millis(HELLO_TIMEOUT_MS)));
     let my_nonce = auth::nonce();
-    write_line(&writer, &json!({ "hello": "agent", "vm": config.vm, "nonce": my_nonce, "protocol": PROTOCOL_VERSION, "agentVersion": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH })).map_err(|e| e.to_string())?;
+    write_line(&writer, &json!({ "hello": "agent", "vm": config.vm, "nonce": my_nonce, "protocol": PROTOCOL_VERSION, "agentVersion": env!("CARGO_PKG_VERSION"), "build": own_fingerprint(), "os": std::env::consts::OS, "arch": std::env::consts::ARCH })).map_err(|e| e.to_string())?;
     let reply: Value = serde_json::from_str(&read_line(&mut reader).map_err(|e| format!("hello: {e}"))?.ok_or("hello: closed")?).map_err(|e| format!("hello: {e}"))?;
     let hub_proof = reply.get("proof").and_then(|v| v.as_str()).unwrap_or("");
     if !auth::verify(&config.token, "hub", &my_nonce, hub_proof) {

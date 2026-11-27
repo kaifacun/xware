@@ -61,6 +61,16 @@ impl Hub {
             if info.get("build").and_then(|v| v.as_str()) == Some(hub::build_id().as_str()) || attempt == 1 {
                 return Ok(hub);
             }
+            // ★ 한 방향으로만 갈아 세운다: **더 새 빌드만** 묵은 허브를 내린다. 앱을 업데이트한 뒤에도
+            //   그 전에 뜬 세션은 옛 실행 파일로 돌고 있다 — 서로의 허브를 번갈아 내리면 둘 다 일을 못 한다.
+            //   옛 세션은 새 허브를 그대로 쓴다(말의 판이 같을 때). 판이 다르면 까닭을 말하고 멎는다
+            let hub_epoch = info.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
+            if hub_epoch >= hub::build_epoch() {
+                if info.get("hubProtocol").and_then(|v| v.as_u64()).unwrap_or(1) == hub::HUB_PROTOCOL as u64 {
+                    return Ok(hub);
+                }
+                return Err(Fail::new("xware_updated", "X Ware was updated while this session was running, and the new version speaks a different protocol. Restart this agent session (in Claude Code: run /mcp and reconnect xware, or start a new session)."));
+            }
             // ⚠️ 묵은 허브를 내리면 거기 붙어 있던 다른 세션의 연결도 끊긴다(그 세션은 다음 호출에서 다시 붙는다)
             let _ = hub.raw("", "", "hub_exit", json!({}));
             std::thread::sleep(Duration::from_millis(300));

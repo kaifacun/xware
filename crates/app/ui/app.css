@@ -43,7 +43,11 @@ nav button.active svg { color: var(--accent); }
 .pill.ok .dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
 .pill.bad .dot { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
 .pill.busy .dot { background: var(--accent); animation: pulse 1s infinite; }
-.ver { font-size: 11px; color: var(--faint); padding-left: 4px; }
+.ver { font-size: 11px; color: var(--faint); padding-left: 4px; display: flex; justify-content: space-between; gap: 8px; }
+.ver a { color: var(--accent); cursor: default; }
+.ver a:hover { text-decoration: underline; }
+.update { background: var(--accent-soft); border-radius: 9px; padding: 9px 10px; display: grid; gap: 7px; font-size: 12px; }
+.update .btn { justify-content: center; }
 
 main { overflow-y: auto; padding: 26px 30px 40px; }
 .page { display: none; max-width: 1040px; margin: 0 auto; }

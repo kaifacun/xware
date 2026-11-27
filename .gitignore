@@ -11,3 +11,6 @@ agent-token
 
 .DS_Store
 crates/app/gen/
+.env.release
+release/
+.release-key

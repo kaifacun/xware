@@ -80,6 +80,39 @@ pub fn screenshot(vmx: &str, png: &str) -> Res<Call> {
 pub fn snapshot_take(vmx: &str, name: &str) -> Res<Call> {
     vmcli(vmx, &["Snapshot", "Take", "-m", name], Duration::from_secs(600))
 }
+
+/// 이름 → vmcli 의 스냅샷 번호(uid). `Snapshot query` 의 글을 읽는다
+pub fn snapshot_uid(vmx: &str, name: &str) -> Res<String> {
+    let out = vmcli(vmx, &["Snapshot", "query"], Duration::from_secs(60))?.stdout;
+    let mut found: Vec<String> = Vec::new();
+    let mut current = false;
+    for line in out.lines() {
+        let line = line.trim().trim_start_matches("- ").trim();
+        if let Some(n) = line.strip_prefix("displayName:") {
+            current = n.trim() == name;
+        } else if let Some(u) = line.strip_prefix("uid:") {
+            if current {
+                found.push(u.trim().to_string());
+            }
+            current = false;
+        }
+    }
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(Fail::new("snapshot_not_found", format!("This VM has no snapshot named {name:?}. Call snapshot_list."))),
+        n => Err(Fail::new("snapshot_ambiguous", format!("{n} snapshots are named {name:?}; X Ware will not guess which one."))),
+    }
+}
+
+pub fn snapshot_delete(vmx: &str, name: &str) -> Res<Call> {
+    let uid = snapshot_uid(vmx, name)?;
+    vmcli(vmx, &["Snapshot", "Delete", &uid], Duration::from_secs(900))
+}
+
+pub fn snapshot_revert(vmx: &str, name: &str) -> Res<Call> {
+    let uid = snapshot_uid(vmx, name)?;
+    vmcli(vmx, &["Snapshot", "Revert", &uid], Duration::from_secs(900))
+}
 //#endregion
 
 //#region 글쇠

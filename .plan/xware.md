@@ -296,6 +296,38 @@ UAC 창(`vmcli` 로 Yes) → 설치 → 크롬이 떠서 「Sign in to Chrome」
 | 계산기 7+8= 시나리오 | 2.5초 | 2.39초 |
 - DXGI 캡처는 네이티브에서도 동작한다. 이후 수치는 네이티브 기준으로 다시 재야 하는 것이 남아 있다(녹화 프레임 누락 등).
 
+## 배포와 OTA (2026-11-27 심야) — 새 Mac 에 설치해 쓰기 위한 것
+사용자 지시: Windows 쪽을 먼저, `.app` 으로 새 MacBook 에 설치해 쓰고, Side X 처럼 OTA 업데이트.
+
+### 꾸러미
+- `scripts/bundle-app.sh` → `X Ware.app`(상태 앱 + `xware-mcp` + 에이전트 `Contents/Resources/agents/xware-agent-{arm64,x64}.exe`), `release/XWare-<판본>-arm64.zip`·`.dmg`.
+- 에이전트는 게스트 CPU 로 고른다(vmx 의 guestOS 가 `arm…` 이면 ARM64 먼저). 이전에는 x64 경로만 알아서 `doctor --fix` 가 에뮬레이션 에이전트로 되돌렸을 것이다.
+- 에이전트 exe 가 소스보다 오래되면 묶기를 거절한다(`--allow-stale` 은 시험용).
+- 서명: `.env.release` 의 `XWARE_SIGN_IDENTITY`(이 Mac 의 Developer ID Application), hardened runtime + timestamp. zip 왕복 뒤 `codesign --verify --deep --strict` 통과. exe 를 `Contents/Resources` 에 둔 상태로 통과한다.
+- **Gatekeeper 판정(측정)**: 격리 표시를 붙인 사본에 `spctl -a -t exec` → `rejected, source=Unnotarized Developer ID`. 공증하지 않으면 내려받은 앱은 처음 열 때 막힌다(우클릭 > 열기). 공증은 `XWARE_NOTARY_PROFILE` 이 있으면 `release.sh` 가 한다 — **아직 돌려 보지 않았다**(Apple 자격 증명이 필요).
+- 판본은 `Cargo.toml` 한 곳(tauri.conf.json 의 version 제거, plist 는 스크립트가 넣는다).
+- 키체인만으로 READY: `.env` 없이 번들의 `xware-mcp doctor` → 자격 증명 출처 keychain, READY. (측정을 위해 세 자격 증명을 로그인 키체인 service `xware` 에 저장했다.)
+
+### OTA (Side X 와 같은 방식, Rust 로)
+- 피드 `<주소>/feed/darwin-arm64.json` = `{payload(base64 명세), signature(ed25519)}`. 공개키는 `crates/host/src/update.rs` 에, 개인키는 `.release-key`(gitignore) 에만.
+- 관문: https(시험용 loopback 예외) → 서명 검증(내려받기 전) → 판본이 더 높음·darwin/arm64 → 크기·sha256(풀기 전) → `ditto` 로 풀기 → codesign 검증 → 번들 ID·판본 일치 → 앱 종료 뒤 도우미가 `mv` 로 교체하고 다시 연다. 옛 번들(.bak)은 **새 앱이 뜬 뒤** 새 앱이 지운다.
+- 측정(이 Mac 의 127.0.0.1 시험 서버, 서명된 0.1.0 → 0.1.1):
+  | 경우 | 결과 |
+  |---|---|
+  | 정상 | 확인 → 설치 → 번들 0.1.1 로 교체, 앱 다시 실행, .bak 없음, 서명 검증 통과 |
+  | 같은 판본 | `available: false`, 설치 시 `not_newer` |
+  | zip 한 바이트 변조 | `hash_mismatch`, 번들 그대로, 찌꺼기 없음 |
+  | 다른 키로 서명한 피드 | `bad_signature`, 내려받지 않음 |
+  | 쓸 수 없는 폴더 | 확인 단계에서 `blocked: not_writable`, 설치 거절 |
+- 앱: 시작 20초 뒤와 6시간마다 확인, 사이드바에 「새 버전」 카드, 설치는 사용자가 누를 때만. `xware-app --update-check|--update-install` 로 창 없이도 된다.
+- **허브**: 더 새 빌드만 묵은 허브를 내린다(빌드 시각 비교). 업데이트 전에 뜬 세션(옛 실행 파일)은 새 허브를 그대로 쓴다. 측정: 옛·새 클라이언트를 번갈아 불러도 허브 pid 가 바뀌지 않았다. 프로토콜 판(HUB_PROTOCOL)이 다르면 `xware_updated` 로 멈춘다(그 갈래는 재지 않았다).
+- **게스트 에이전트**: hello 에 빌드 지문을 싣고, `doctor` 가 번들의 것과 다르면 경고하고 `fix` 로 다시 설치한다. ⚠️ 지금 target 의 ARM64 exe 는 이 변경 전 빌드라 지문을 보내지 않아 경고가 계속 뜬다 — ARM64 를 다시 빌드해야 한다(사용자가 실행).
+- `scripts/release.sh [patch|minor] [--dry-run]`: 관문(.env.release·개인키·git 상태·키체인) → 빌드·서명 → (공증) → 설치 관문 → 피드 서명 → Supabase Storage API 로 zip·dmg·피드 순서로 올림. dry-run 으로 올리기 직전까지 확인했다. **실제 업로드는 하지 않았다** — 저장소 주소와 키가 이 Mac 에 없다(Side X 의 `.env.release` 는 다른 컴퓨터에 있다).
+- ⚠️ 측정하지 못한 것: 실제 공개 주소에서의 업데이트(https, Supabase), 공증된 빌드, `/Applications` 에 설치된 앱의 업데이트, 깨끗한 새 Mac 의 첫 실행(로컬 네트워크·방화벽 창, Fusion 첫 실행).
+
+### 스냅샷
+- 암호화된 VM 에서 `vmrun snapshot` 은 인증 오류 → 만들기·지우기·되돌리기를 `vmcli Snapshot` 으로(이름 → uid). 측정: 만들기 21.7초, 지우기 0.12초, 없는 이름은 `snapshot_not_found`. **되돌리기는 돌려 보지 않았다.**
+
 ## 아직 안 된 것
 
 | 항목 | 상태 |

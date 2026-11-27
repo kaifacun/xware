@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::{json, Value};
-use xware_host::{creds, fusion, mks};
+use xware_host::{creds, fusion, mks, update};
 
 //#region xware-mcp 찾기와 부르기
 fn mcp_path() -> Option<PathBuf> {
@@ -17,9 +17,19 @@ fn mcp_path() -> Option<PathBuf> {
     [dir.join("xware-mcp"), dir.join("../release/xware-mcp"), dir.join("../../release/xware-mcp")].into_iter().find(|p| p.exists()).and_then(|p| p.canonicalize().ok())
 }
 
-fn agent_exe() -> Option<PathBuf> {
-    let dir = mcp_path()?.parent()?.to_path_buf();
-    [dir.join("xware-agent.exe"), dir.join("../x86_64-pc-windows-gnu/release/xware-agent.exe")].into_iter().find(|p| p.exists()).and_then(|p| p.canonicalize().ok())
+/// 번들에 든(또는 개발 빌드의) 게스트 에이전트들 — 화면의 「구성 요소」에 보인다
+fn agent_exes() -> Vec<String> {
+    let Some(dir) = mcp_path().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return Vec::new() };
+    [("ARM64", "../Resources/agents/xware-agent-arm64.exe"), ("x64", "../Resources/agents/xware-agent-x64.exe"), ("ARM64", "../aarch64-pc-windows-gnullvm/release/xware-agent.exe"), ("x64", "../x86_64-pc-windows-gnu/release/xware-agent.exe")]
+        .into_iter()
+        .filter(|(_, rel)| dir.join(rel).exists())
+        .map(|(arch, _)| arch.to_string())
+        .fold(Vec::new(), |mut acc, a| {
+            if !acc.contains(&a) {
+                acc.push(a);
+            }
+            acc
+        })
 }
 
 /// 도구 하나를 부른다. 실패도 값으로 돌려준다({error, message}) — 화면이 까닭을 그대로 보인다
@@ -56,16 +66,13 @@ fn firewall_state() -> Value {
     }
 }
 
-/// Claude Code 에 등록되어 있는가: 설정 파일에 우리 서버 실행 파일이 적혀 있는지 본다
+/// Claude Code 에 **이 앱의 서버가** 등록되어 있는가. 다른 자리의 xware-mcp 가 등록된 것은 「등록됨」이 아니다
+/// (앱을 옮기거나 개발 빌드를 등록해 둔 경우 — 그 등록은 이 앱을 따라오지 않는다)
 fn mcp_registered() -> Value {
     let home = std::env::var("HOME").unwrap_or_default();
-    let mut found = Vec::new();
-    for file in [format!("{home}/.claude.json"), format!("{home}/.claude/settings.json"), format!("{home}/.codex/config.toml")] {
-        if std::fs::read_to_string(&file).map(|t| t.contains("xware-mcp")).unwrap_or(false) {
-            found.push(file);
-        }
-    }
-    json!(found)
+    let mine = mcp_path().map(|p| p.display().to_string());
+    let registered = std::fs::read_to_string(format!("{home}/.claude.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["mcpServers"]["xware"]["command"].as_str().map(|s| s.to_string()));
+    json!({ "claude": match (&registered, &mine) { (Some(r), Some(m)) if r == m => "this", (Some(_), _) => "other", _ => "none" }, "claudePath": registered })
 }
 
 #[tauri::command(async)]
@@ -74,7 +81,7 @@ fn preflight() -> Value {
     let status = call_tool("host_status", &json!({}), None);
     json!({
         "mcpPath": mcp.as_ref().map(|p| p.display().to_string()),
-        "agentExe": agent_exe().map(|p| p.display().to_string()),
+        "agents": agent_exes(),
         "vmcli": std::path::Path::new(mks::VMCLI).exists(),
         "vmrun": std::path::Path::new(fusion::VMRUN).exists(),
         "firewall": firewall_state(),
@@ -123,6 +130,9 @@ fn claude_cli() -> Option<PathBuf> {
 /// Claude Code 에 이 MCP 서버를 등록한다(사용자가 버튼을 눌렀을 때만)
 #[tauri::command(async)]
 fn register_claude() -> Value {
+    if mcp_path().map(|p| p.to_string_lossy().contains("/AppTranslocation/")).unwrap_or(false) {
+        return json!({ "error": "translocated", "message": "X Ware.app 을 응용 프로그램 폴더로 옮긴 뒤 그곳에서 열어 다시 등록하세요. 지금은 macOS 가 임시 위치에서 실행하고 있어 등록한 경로가 곧 사라집니다." });
+    }
     let (Some(cli), Some(mcp)) = (claude_cli(), mcp_path()) else {
         return json!({ "error": "not_found", "message": "Claude Code CLI 또는 xware-mcp 를 찾을 수 없습니다. 아래 명령을 터미널에서 직접 실행하세요." });
     };
@@ -132,6 +142,28 @@ fn register_claude() -> Value {
         Ok(o) if o.status.success() => json!({ "registered": true }),
         Ok(o) => json!({ "error": "claude_failed", "message": format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string() }),
         Err(e) => json!({ "error": "spawn_failed", "message": e.to_string() }),
+    }
+}
+
+/// 새 버전이 있는지 확인한다(서명된 피드를 읽는다)
+#[tauri::command(async)]
+fn update_check() -> Value {
+    update::check(env!("CARGO_PKG_VERSION"))
+}
+
+/// 새 버전을 내려받아 검증하고, 앱을 끝낸 뒤 번들을 바꿔 다시 연다
+#[tauri::command(async)]
+fn update_install(app: tauri::AppHandle) -> Value {
+    match update::install(env!("CARGO_PKG_VERSION")) {
+        Ok(v) => {
+            // 도우미가 이 프로세스의 종료를 기다린다 — 답을 돌려보낸 뒤 끝낸다
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                app.exit(0);
+            });
+            v
+        }
+        Err(e) => json!({ "error": e.code, "message": e.message }),
     }
 }
 
@@ -189,8 +221,28 @@ fn main() {
         println!("{}", preflight());
         return;
     }
+    // `xware-app --update-check` · `--update-install` — 창 없이 업데이트를 확인·설치한다(시험과 스크립트용)
+    match std::env::args().nth(1).as_deref() {
+        Some("--update-check") => {
+            println!("{}", update::check(env!("CARGO_PKG_VERSION")));
+            return;
+        }
+        Some("--update-install") => {
+            match update::install(env!("CARGO_PKG_VERSION")) {
+                Ok(v) => println!("{v}"),
+                Err(e) => {
+                    println!("{}", json!({ "error": e.code, "message": e.message }));
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
+    // 지난 업데이트가 남긴 옛 번들을 치운다(새 앱이 뜬 뒤에야 지운다 — 뜨지 못했으면 옛 것이 남아 있다)
+    update::cleanup_backup();
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![preflight, doctor, register_claude, vm_detail, screen, act, save_credentials])
+        .invoke_handler(tauri::generate_handler![update_check, update_install, preflight, doctor, register_claude, vm_detail, screen, act, save_credentials])
         .run(tauri::generate_context!())
         .expect("the X Ware window could not be opened");
 }

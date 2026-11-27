@@ -68,15 +68,26 @@ Design rules the tools follow:
 - **Several sessions, one desktop**: a guest has one mouse and keyboard. The session sending gestures holds them; others get `desktop_busy` naming the holder, and can still look.
 - **Every tool takes `vm`**, so several VMs can be driven side by side.
 
-## Build
+## Install
 
-Requires Rust, macOS, VMware Fusion, and for the Windows agent a MinGW cross toolchain (`brew install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`). No Node.js anywhere.
+X Ware ships as **`X Ware.app`** for Apple silicon Macs: the status app, the MCP server and the Windows guest agents (ARM64 and x86-64) in one bundle. Nothing else is needed on the Mac except VMware Fusion; there is no Node.js or other runtime.
+
+1. Open the `.dmg`, drag **X Ware** to Applications, open it from there.
+2. The app's **진단** (doctor) page lists what is missing and fixes what it can. **MCP 연결** registers the server with Claude Code in one click, and **설정** stores the VM credentials in the keychain.
+3. The app checks for updates by itself (20 s after start, then every 6 hours) and installs one when you click. Updates are accepted only if the feed is signed with the release key built into the app, the download matches the signed hash, and the new bundle's code signature verifies.
+
+If the build was not notarized, macOS blocks the first launch of a downloaded copy: right-click the app and choose Open, once.
+
+## Build from source
+
+Requires Rust, macOS, and for the Windows agents a MinGW cross toolchain (`brew install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`) plus [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) for the ARM64 agent (`rustup target add aarch64-pc-windows-gnullvm`, unpack llvm-mingw under `~/.cache/xware-toolchain/`).
 
 ```sh
-cargo build --release -p xware-mcp
-cargo build --release --target x86_64-pc-windows-gnu -p xware-agent
-scripts/bundle-app.sh        # optional: X Ware.app with the server and the agent inside
+scripts/bundle-app.sh        # X Ware.app + zip + dmg, signed with the identity in .env.release (ad-hoc without one)
+scripts/release.sh patch     # bump, build, sign, (notarize,) sign the update feed and upload — see .env.release.example
 ```
+
+The release layout is the one Side X uses: a public storage bucket holding `feed/darwin-arm64.json` (the manifest, ed25519-signed) and `<version>/XWare-<version>-arm64.zip`. The update signing key lives only in `.release-key` on the release machine; **losing or replacing it strands every installed copy**, so keep a backup.
 
 ## Use
 
@@ -118,7 +129,8 @@ XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
 - Measured at 100%, 125%, 150% and 200% display scale, on one monitor. Not measured: several monitors, two Fusion VMs at once, macOS firewall on.
 - `vmrun` takes passwords as command-line arguments and `vm_login` sends the password as individual key codes through `vmcli` arguments, so they are visible in `ps` on the Mac while a call runs.
 - Linux guests: a first X11 backend exists (capture, mouse, keyboard including Unicode typing, window list and arrangement, launch) and was measured in a Docker container with Xvfb, not in an Ubuntu VM. It has no accessibility tree, OCR, clipboard or recording yet, no install path through `agent_install`, and does not work in a Wayland session. Build it with `cargo zigbuild --release --target aarch64-unknown-linux-musl -p xware-agent`.
-- The app bundle is not signed or notarized.
+- The app bundle is signed with a Developer ID when one is configured; notarization needs an Apple notary profile (`XWARE_NOTARY_PROFILE`) and has not been run yet.
+- `snapshot_create` and `snapshot_delete` were measured on an encrypted VM (through `vmcli`, because `vmrun snapshot` fails there). `snapshot_revert` has not been run.
 
 ## License
 

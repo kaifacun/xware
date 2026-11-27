@@ -452,13 +452,13 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
         "snapshot_revert" => {
             let vm = resolve(&args)?;
             let name = str_arg(&args, "name")?;
-            let c = irreversible("snapshot_revert", &vm.vmx, name, || fusion::vmrun(&["revertToSnapshot", &vm.vmx, name], false, SNAPSHOT))?;
+            let c = irreversible("snapshot_revert", &vm.vmx, name, || mks::snapshot_revert(&vm.vmx, name).or_else(|e| if e.code == "snapshot_not_found" || e.code == "snapshot_ambiguous" { Err(e) } else { fusion::vmrun(&["revertToSnapshot", &vm.vmx, name], false, SNAPSHOT) }))?;
             plain(json!({ "reverted": true, "name": name, "running": fusion::is_running(&vm.vmx).ok(), "elapsedMs": c.elapsed_ms }))
         }
         "snapshot_delete" => {
             let vm = resolve(&args)?;
             let name = str_arg(&args, "name")?;
-            let c = irreversible("snapshot_delete", &vm.vmx, name, || fusion::vmrun(&["deleteSnapshot", &vm.vmx, name], false, SNAPSHOT))?;
+            let c = irreversible("snapshot_delete", &vm.vmx, name, || mks::snapshot_delete(&vm.vmx, name).or_else(|e| if e.code == "snapshot_not_found" || e.code == "snapshot_ambiguous" { Err(e) } else { fusion::vmrun(&["deleteSnapshot", &vm.vmx, name], false, SNAPSHOT) }))?;
             plain(json!({ "deleted": true, "name": name, "snapshots": fusion::snapshots(&vm.vmx).ok(), "elapsedMs": c.elapsed_ms }))
         }
         //#endregion
@@ -675,7 +675,7 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
         connected = agent_here(server, &vm.vmx);
     }
     if !connected {
-        let have_exe = agent_exe().is_ok();
+        let have_exe = agent_exe_for(&vm.vmx).is_ok();
         let c = check("agent", "Guest agent connected", "fail", if agent::token(&vm.vmx).is_none() { "The guest agent has never been installed in this VM from this Mac." } else { "The guest agent is installed but has not connected (stopped, or the Mac's address on the VM network changed)." });
         out.push(if have_exe {
             with_fix(c, "doctor", &["doctor with fix true installs and starts it with autostart (or call agent_install).".into()])
@@ -692,6 +692,19 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
             let capture = info["capture"].as_str().unwrap_or("unknown").to_string();
             let scale = info["screen"]["scale"].as_f64().unwrap_or(0.0);
             out.push(check("agent", "Guest agent connected", "ok", format!("Version {} ({}), screen {}x{} at {}% scale, capture {}.", info["agentVersion"].as_str().unwrap_or("?"), info["agentArch"].as_str().unwrap_or("?"), info["screen"]["primary"]["w"], info["screen"]["primary"]["h"], (scale * 100.0).round(), capture)));
+            // 도는 에이전트가 우리가 가진 것과 같은 빌드인가(앱을 업데이트한 뒤에는 게스트의 것이 묵는다)
+            let running = server.hub().and_then(|h| h.info()).ok().and_then(|i| i["agents"].as_array().and_then(|a| a.iter().find(|x| x["vm"] == store::vm_key(&vm.vmx).as_str()).map(|x| (x["agentBuild"].as_str().map(|s| s.to_string()), x["arch"].as_str().unwrap_or("").to_string()))));
+            let ours = agent_exe_for(&vm.vmx).ok().and_then(|p| file_fingerprint(&p));
+            if let (Some((running_build, arch)), Some(ours)) = (running, ours) {
+                if running_build.as_deref() != Some(ours.as_str()) {
+                    if fix {
+                        let r = install(server, &json!({ "vm": vm.vmx, "autostart": true }));
+                        did.push(json!({ "did": "updated the guest agent to the build that ships with this X Ware", "ok": r.as_ref().map(|o| o.result["connected"] == true).unwrap_or(false), "detail": r.as_ref().err().map(|e| format!("{}: {}", e.code, e.message)) }));
+                    } else {
+                        out.push(with_fix(check("agentbuild", "Guest agent up to date", "warn", format!("The agent running in the guest ({arch}) is a different build from the one this X Ware ships. It usually still works, but new tools or fixes may be missing.")), "doctor", &["doctor with fix true reinstalls it (or call agent_install).".into()]));
+                    }
+                }
+            }
             if !capture.contains("dxgi") {
                 out.push(check("capture", "Fast screen capture", "warn", format!("Using {capture}, the slower path (about 120-290 ms a full frame instead of 25-65). agent_bench says why the GPU path is down.")));
             }
@@ -905,24 +918,44 @@ fn login(server: &mut Server, args: &Value) -> Res<Output> {
 //#endregion
 
 //#region 에이전트 설치 — vmrun 으로 파일 넷을 넣고 바탕화면에서 띄운다
-/// 게스트 에이전트 실행 파일을 찾는다: `XWARE_AGENT_EXE` → 우리 실행 파일 옆 → 개발 빌드 자리
-fn agent_exe() -> Res<std::path::PathBuf> {
+/// 게스트 에이전트 실행 파일을 찾는다. 게스트 CPU 에 맞는 것이 먼저다(ARM 게스트에 x64 를 넣으면 에뮬레이션으로 3배 느리다 — 실측).
+/// 찾는 순서: `XWARE_AGENT_EXE` → 앱 번들의 `Contents/Resources/agents/` → 실행 파일 옆 → 개발 빌드 자리
+pub fn agent_exe_for(vmx: &str) -> Res<std::path::PathBuf> {
+    let arm = fusion::vmx_value(vmx, "guestOS").map(|g| g.to_lowercase().starts_with("arm")).unwrap_or(false);
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(p) = std::env::var("XWARE_AGENT_EXE") {
         candidates.push(p.into());
     }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
-        candidates.push(dir.join("xware-agent.exe"));
-        candidates.push(dir.join("../x86_64-pc-windows-gnu/release/xware-agent.exe"));
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        let (native, other) = if arm { ("arm64", "x64") } else { ("x64", "arm64") };
+        let (native_dev, other_dev) = if arm { ("aarch64-pc-windows-gnullvm", "x86_64-pc-windows-gnu") } else { ("x86_64-pc-windows-gnu", "aarch64-pc-windows-gnullvm") };
+        candidates.push(dir.join(format!("../Resources/agents/xware-agent-{native}.exe")));
+        candidates.push(dir.join(format!("../{native_dev}/release/xware-agent.exe")));
+        // x64 에이전트는 ARM 게스트에서도 에뮬레이션으로 돈다. 그 반대는 돌지 않는다
+        if arm {
+            candidates.push(dir.join(format!("../Resources/agents/xware-agent-{other}.exe")));
+            candidates.push(dir.join(format!("../{other_dev}/release/xware-agent.exe")));
+        }
     }
-    candidates.iter().find(|p| p.exists()).cloned().ok_or_else(|| Fail::new("agent_binary_missing", format!("The agent program for Windows was not found. Looked at: {}. Build it with: cargo build --release --target x86_64-pc-windows-gnu -p xware-agent", candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "))))
+    candidates.iter().find(|p| p.exists()).and_then(|p| p.canonicalize().ok()).ok_or_else(|| Fail::new("agent_binary_missing", format!("The guest agent program for this {} Windows guest was not found. Looked at: {}. Reinstall X Ware, or build it from source (see README).", if arm { "ARM64" } else { "x86-64" }, candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "))))
+}
+
+/// 파일 내용의 지문(FNV-1a 64). 게스트에서 도는 에이전트가 우리가 가진 것과 같은 빌드인지 견줄 때 쓴다
+pub fn file_fingerprint(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in &bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    Some(format!("{h:016x}"))
 }
 
 fn install(server: &mut Server, args: &Value) -> Res<Output> {
     const GUEST_DIR: &str = "C:\\xware";
     let vm = resolve(args)?;
     let autostart = args.get("autostart").and_then(|v| v.as_bool()).unwrap_or(false);
-    let exe = agent_exe()?;
+    let exe = agent_exe_for(&vm.vmx)?;
     let steps: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
     let step = |name: &str, r: Res<fusion::Call>| -> Res<String> {
         match r {
