@@ -281,11 +281,25 @@ UAC 창(`vmcli` 로 Yes) → 설치 → 크롬이 떠서 「Sign in to Chrome」
 - ⚠️ 실제 Ubuntu 데스크톱(GNOME, Xorg 세션) VM 에서는 **돌려 보지 않았다.**
 - 남긴 것: Docker 이미지 `xware-linux-test` 와 멈춘 컨테이너 `xware-linux`(지워도 된다). Docker Desktop 은 이 시험을 위해 켰고 그대로 켜져 있다.
 
+### ARM64 네이티브 에이전트 (2026-11-27 21:40, 사용자가 직접 빌드)
+`aarch64-pc-windows-gnullvm` + llvm-mingw 로 빌드 통과(16.6초, 1.17MB). `XWARE_AGENT_EXE` 로 지정해 설치.
+| 측정 | x64 에뮬레이션 | ARM64 네이티브 |
+|---|---|---|
+| 전체 화면 캡처 (DXGI) | 24~66ms | **5.8~18ms** |
+| 1280 폭으로 축소 | 19ms | 8.4ms |
+| JPEG 인코딩 | 14ms | 5.5ms |
+| 두 프레임 비교 | 8ms | 1.1ms |
+| `screenshot` 왕복 | 63~128ms | 44~104ms |
+| `scene` 왕복 | 190~410ms | 48~100ms |
+| `read_text`(전체 화면) 왕복 | 105~570ms | 70~131ms |
+| 타이핑 (갓 뜬 창에 81자, 한글·영문·기호) | 글자당 35~50ms | **글자당 17~31ms, 10회 중 10회 일치**(클립보드 대조) |
+| 계산기 7+8= 시나리오 | 2.5초 | 2.39초 |
+- DXGI 캡처는 네이티브에서도 동작한다. 이후 수치는 네이티브 기준으로 다시 재야 하는 것이 남아 있다(녹화 프레임 누락 등).
+
 ## 아직 안 된 것
 
 | 항목 | 상태 |
 |---|---|
-| ARM64 네이티브 에이전트 | `aarch64-pc-windows-gnullvm` 타깃과 llvm-mingw(`~/.cache/xware-toolchain/`)는 준비했으나, 내려받은 툴체인으로 빌드하는 명령이 Claude Code 권한 분류기에 거절되어 실행하지 못했다. 사용자가 직접 실행: `PATH="$HOME/.cache/xware-toolchain/llvm-mingw-20261117-ucrt-macos-universal/bin:$PATH" CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER=aarch64-w64-mingw32-clang cargo build --release --target aarch64-pc-windows-gnullvm -p xware-agent` |
 | 관리자 권한 창의 마우스 조작 | 불가(위). 에이전트를 관리자 권한으로 올리는 설정은 이전에 권한 분류기가 거절했고 우회하지 않았다. 키보드는 `vm_key` 로 가능 |
 | Linux(Ubuntu) 에이전트 | X11 첫 판을 Docker 에서 측정했다(위). 실제 Ubuntu VM 에서는 미검증. AT-SPI·OCR·클립보드·녹화·설치 경로 없음 |
 | 다중 모니터 | 측정하지 않았다(DXGI 는 모니터 1대일 때만 사용, 그 외 GDI). 에이전트 2대 동시 연결은 Windows VM + Linux 컨테이너로 확인했으나 Fusion VM 2대로 잰 것은 아니다 |

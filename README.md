@@ -111,7 +111,7 @@ XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
 
 ## Known limits
 
-- The agent is built for x86-64 Windows. On an ARM64 guest it runs under emulation (that is where the timings in the notes come from). A native ARM64 build has not been made.
+- The agent builds for x86-64 and for ARM64 Windows (`aarch64-pc-windows-gnullvm`, needs the llvm-mingw toolchain). On an ARM64 guest the native build captures a full frame in 6-18 ms and types at 17-31 ms per character; the x86-64 build also runs there under emulation, about three times slower.
 - The agent runs as a normal user. While a window running as administrator is in front, Windows silently drops the agent's mouse and keyboard input; the tools detect this and return `input_blocked`. Such windows can still be seen (screenshot, OCR) and driven by keyboard from outside with `vm_key`, but not by mouse.
 - `vm_key` / `vm_type` / `vm_login` send US-layout key codes. There is no mouse on that path.
 - Recording uses a hardware H.264 encoder only if the guest has one; a VMware guest we measured had none, so encoding was software and dropped frames at 8 fps under emulation.
