@@ -70,6 +70,36 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("hub") {
         xware_host::hub::serve();
     }
+    //#region `xware-mcp doctor [--fix] [--json]` — 사람이 터미널에서 돌리는 점검
+    if std::env::args().nth(1).as_deref() == Some("doctor") {
+        let flags: Vec<String> = std::env::args().skip(2).collect();
+        let mut server = Server { session: session_name(), hub: None };
+        let out = match tools::call(&mut server, "doctor", json!({ "fix": flags.iter().any(|f| f == "--fix") })) {
+            Ok(o) => o.result,
+            Err(Fail { code, message }) => {
+                eprintln!("doctor could not run: {code}: {message}");
+                std::process::exit(2);
+            }
+        };
+        if flags.iter().any(|f| f == "--json") {
+            println!("{out}");
+        } else {
+            println!("X Ware doctor\n");
+            for c in out["checks"].as_array().into_iter().flatten() {
+                let mark = match c["status"].as_str().unwrap_or("") { "ok" => "✓", "warn" => "!", "fail" => "✗", _ => "·" };
+                println!(" {mark} {}  —  {}", c["title"].as_str().unwrap_or(""), c["found"].as_str().unwrap_or(""));
+                for step in c["fix"]["steps"].as_array().into_iter().flatten() {
+                    println!("       {}", step.as_str().unwrap_or(""));
+                }
+            }
+            for d in out["fixed"].as_array().into_iter().flatten() {
+                println!("\n fixed: {} ({})", d["did"].as_str().unwrap_or(""), if d["ok"] == true { "ok" } else { "did not work" });
+            }
+            println!("\n{}\n→ {}", if out["ready"] == true { "READY" } else { "NOT READY" }, out["next"].as_str().unwrap_or(""));
+        }
+        std::process::exit(if out["ready"] == true { 0 } else { 1 });
+    }
+    //#endregion
     //#region `xware-mcp call <도구> ['<json 인자>'] [--image <파일>]` — 에이전트 없이 도구 하나를 손으로 부른다
     let argv: Vec<String> = std::env::args().collect();
     if argv.get(1).map(|s| s.as_str()) == Some("call") {

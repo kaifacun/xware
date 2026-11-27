@@ -21,6 +21,7 @@ fn plain(result: Value) -> Res<Output> {
 pub const INSTRUCTIONS: &str = "X Ware drives a virtual machine that runs in VMware Fusion on this Mac, the way a person at its keyboard and mouse would. \
 Two kinds of tool. Desktop tools (desktop_info, windows, scene, screenshot, observe, wait_for, focus, click, hover, scroll, drag, type_text, press_key, window_set) go to an agent program running inside the guest and are fast (tens to hundreds of milliseconds). \
 Host tools (host_status, vm_state, vm_start, vm_stop, vm_suspend, vm_screenshot, vm_key, vm_type, vm_login, snapshot_*) work from outside the VM; power and snapshots take seconds. \
+FIRST USE OR ANY SETUP ERROR: call doctor. It checks the whole chain (Fusion, the VM, credentials, power, sign-in, the guest agent), fixes what it can with fix true, and returns exact steps for the rest. \
 Every tool takes vm (a .vmx path or the display name from host_status); omit it when the Fusion library holds exactly one virtual machine. \
 ONE COORDINATE SPACE: every x and y is in physical pixels of the guest screen, origin at the top-left of the primary monitor. A screenshot is usually scaled down, so multiply a position you read off the image by screenPxPerImagePx and add region.x / region.y; observe already gives rect and center in screen pixels, ready for click. \
 WORK FAST, one decision per step: (1) call scene to get the numbered targets of the window in front with exact coordinates, and act by number (click with target and scene) instead of estimating positions from a picture, which is slow and error-prone; (2) every gesture already watches the screen until it settles and returns after (what changed, which windows opened, what is in front), so do not take a separate screenshot after each gesture and never insert a fixed delay; pass targets true on a gesture to receive the next scene in the same result, and see true when you need to look at what changed; (3) when a gesture starts something (a program, a dialog, a page) pass until on that gesture so the same call waits for it, with fresh true to insist on a window that was not there before; for anything longer (an install, a download) call wait_for, which returns the moment the condition holds; (4) when you do need a picture, capture the foreground window or a region, not the whole screen. scene and observe read the accessibility tree and are shortcuts, never requirements: custom-drawn apps (games, some installers) expose little or nothing, and every gesture works from a coordinate alone. \
@@ -87,6 +88,7 @@ struct Tool {
 }
 
 const TOOLS: &[Tool] = &[
+    Tool { name: "doctor", title: "Check and fix the setup", description: "Check everything X Ware needs, in dependency order, and say exactly what is missing and how to fix it: VMware Fusion installed, a virtual machine in the library, credentials stored, the VM running, VMware Tools, someone signed in, the guest agent installed and connected, screen capture working. Call this first on a new machine, and whenever a tool fails with agent_not_connected, agent_not_installed, vm_not_found, guest_credentials_missing or similar. With fix true it also does what it can by itself, in order: starts the VM, signs in at the sign-in screen, installs or restarts the guest agent (with autostart); then it checks again. What only a person can do (installing Fusion, creating the VM, typing a password into the keychain) comes back as numbered steps with exact commands: relay them to the user, and run the ones marked for you. ready true means every desktop tool will work.", schema: || schema(json!({ "fix": { "type": "boolean", "default": false, "description": "Also perform the automatic fixes. Without it nothing is changed." } }), &[]) },
     //#region 눈
     Tool { name: "desktop_info", title: "Desktop info", description: "Ask the agent in the guest about itself and the screen: OS, agent version and architecture, whether it runs elevated, the screen size in physical pixels, the virtual-screen origin, monitor count, DPI scale and awareness, where the cursor is and which window is in front. Call it first on a new VM: it confirms the agent is reachable and tells you the coordinate space. elevated false means gestures aimed at windows that run as administrator may be dropped by Windows without any error (not measured yet which ones).", schema: || schema(json!({}), &[]) },
     Tool { name: "windows", title: "List windows", description: "List the visible top-level windows front to back: window (a handle to pass to observe), title, class, process, rect in screen pixels, minimized and which one is in the foreground. process null means the agent could not read it (usually a process with higher privileges), not that there is none. Use window_set to bring one to the front, move, resize, minimize, maximize or close it.", schema: || schema(json!({}), &[]) },
@@ -289,6 +291,7 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
         //#endregion
 
         "agent_install" => install(server, &args),
+        "doctor" => doctor(server, &args),
 
         //#region 파일 주고받기 — 게스트 에이전트의 줄을 타고 조각으로
         "file_put" => {
@@ -390,9 +393,7 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
             if fusion::is_running(&vm.vmx)? {
                 return plain(json!({ "started": false, "alreadyRunning": true }));
             }
-            let gui = if args.get("gui").and_then(|v| v.as_bool()).unwrap_or(true) { "gui" } else { "nogui" };
-            let c = fusion::vmrun(&["start", &vm.vmx, gui], false, POWER)?;
-            plain(json!({ "started": true, "running": fusion::is_running(&vm.vmx).ok(), "elapsedMs": c.elapsed_ms }))
+            start_vm(&vm.vmx, args.get("gui").and_then(|v| v.as_bool()).unwrap_or(true))
         }
         "vm_stop" => {
             let vm = resolve(&args)?;
@@ -460,6 +461,282 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
         other => Err(Fail::new("unknown_tool", format!("No tool named {other}."))),
     }
 }
+
+//#region doctor — 무엇이 모자란지, 어떻게 채우는지, 할 수 있는 것은 스스로
+const KEYCHAIN_HOW: &str = "Passwords must not pass through the AI agent. The user stores them once in the macOS keychain, either in the X Ware app (Credentials) or by typing these in a terminal (each prompts for the value; in Claude Code prefix the line with ! to run it in the session):";
+
+fn check(id: &str, title: &str, status: &str, found: impl Into<String>) -> Value {
+    json!({ "id": id, "title": title, "status": status, "found": found.into() })
+}
+fn with_fix(mut c: Value, who: &str, steps: &[String]) -> Value {
+    c["fix"] = json!({ "by": who, "steps": steps });
+    c
+}
+
+fn doctor(server: &mut Server, args: &Value) -> Res<Output> {
+    let fix = args.get("fix").and_then(|v| v.as_bool()).unwrap_or(false);
+    let started = std::time::Instant::now();
+    let mut did: Vec<Value> = Vec::new();
+    let mut checks = doctor_pass(server, args, fix, &mut did);
+    // 고친 것이 있으면 처음부터 다시 잰다 — 고쳤다고 된 것이 아니다
+    if !did.is_empty() {
+        checks = doctor_pass(server, args, false, &mut Vec::new());
+    }
+    let blocking: Vec<&Value> = checks.iter().filter(|c| c["status"] == "fail").collect();
+    let ready = blocking.is_empty() && checks.iter().any(|c| c["id"] == "agent" && c["status"] == "ok");
+    let auto: Vec<&str> = checks.iter().filter(|c| c["status"] == "fail" && c["fix"]["by"] == "doctor").filter_map(|c| c["title"].as_str()).collect();
+    let next = if ready {
+        "Everything is ready. Use scene, click, type_text and the other desktop tools.".to_string()
+    } else if !fix && !auto.is_empty() && blocking.first().map(|c| c["fix"]["by"] == "doctor").unwrap_or(false) {
+        format!("Call doctor again with fix true: it can do these by itself: {}.", auto.join("; "))
+    } else {
+        match blocking.first() {
+            Some(c) => format!("{}: {}", c["title"].as_str().unwrap_or(""), c["fix"]["steps"].as_array().map(|s| s.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default()),
+            None => "No blocking problem was found, but the guest agent is not confirmed. Try desktop_info.".to_string(),
+        }
+    };
+    plain(json!({ "ready": ready, "next": next, "fixed": did, "checks": checks, "elapsedMs": started.elapsed().as_millis() as u64,
+        "legend": "status ok / warn (works, with a caveat) / fail (blocks) / skipped (depends on an earlier fail). fix.by is doctor (fix true does it), user (a person must), or agent (you can run the steps)." }))
+}
+
+fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let skip = |out: &mut Vec<Value>, items: &[(&str, &str)], why: &str| {
+        for (id, title) in items {
+            out.push(check(id, title, "skipped", why));
+        }
+    };
+    const REST: &[(&str, &str)] = &[("vm", "Virtual machine"), ("credentials", "Credentials"), ("power", "VM running"), ("tools", "VMware Tools in the guest"), ("signin", "Signed in to the guest desktop"), ("agent", "Guest agent connected")];
+
+    //#region 1. VMware Fusion
+    let installed = std::path::Path::new(fusion::FUSION_APP).exists() && std::path::Path::new(fusion::VMRUN).exists();
+    if !installed {
+        out.push(with_fix(check("fusion", "VMware Fusion", "fail", "Not installed: /Applications/VMware Fusion.app is missing."), "user", &[
+            "1. Install VMware Fusion (free for personal use). Either run `brew install --cask vmware-fusion`, or download it from https://www.vmware.com/products/desktop-hypervisor/workstation-and-fusion (needs a free Broadcom account).".into(),
+            "2. Open VMware Fusion once and accept the license and the macOS permission prompts.".into(),
+            "3. Call doctor again.".into(),
+        ]));
+        skip(&mut out, REST, "Needs VMware Fusion first.");
+        return out;
+    }
+    out.push(check("fusion", "VMware Fusion", "ok", format!("Installed, version {}. vmcli {}.", fusion::fusion_version().unwrap_or_else(|| "unknown".into()), if std::path::Path::new(mks::VMCLI).exists() { "present (UAC and sign-in screens can be handled)" } else { "MISSING (UAC and sign-in screens cannot be handled)" })));
+    //#endregion
+
+    //#region 2. 가상 머신
+    let all = fusion::inventory();
+    let vm = match resolve(args) {
+        Ok(vm) => vm,
+        Err(e) => {
+            let steps: Vec<String> = if all.is_empty() {
+                vec![
+                    "1. In VMware Fusion choose File > New…, then \"Get Windows from Microsoft\" (Fusion downloads Windows 11 for Arm on Apple silicon), and finish Windows setup.".into(),
+                    "2. Give the Windows user a password (an account without one cannot be driven by vmrun).".into(),
+                    "3. Install VMware Tools in it: menu Virtual Machine > Install VMware Tools, then run setup inside Windows and restart.".into(),
+                    "4. Keep the network on NAT (the default: \"Share with my Mac\").".into(),
+                    "5. Call doctor again.".into(),
+                ]
+            } else if e.code == "vm_ambiguous" {
+                vec![format!("Pass vm to doctor and to every tool. The library holds: {}.", all.iter().map(|v| format!("{:?}", v.display_name)).collect::<Vec<_>>().join(", "))]
+            } else {
+                vec!["If the virtual machine lives on an external disk, connect and mount that disk, then call doctor again.".into()]
+            };
+            out.push(with_fix(check("vm", "Virtual machine", "fail", e.message), if e.code == "vm_ambiguous" { "agent" } else { "user" }, &steps));
+            skip(&mut out, &REST[1..], "Needs a virtual machine first.");
+            return out;
+        }
+    };
+    let guest_os = fusion::vmx_value(&vm.vmx, "guestOS").unwrap_or_default();
+    let network = fusion::vmx_value(&vm.vmx, "ethernet0.connectionType").unwrap_or_default();
+    if !guest_os.to_lowercase().contains("windows") {
+        out.push(with_fix(check("vm", "Virtual machine", "fail", format!("{:?} runs {guest_os}, and X Ware has a guest agent for Windows only so far.", vm.display_name)), "user", &["Use a Windows virtual machine. Power and snapshot tools still work for this one; the desktop tools do not.".into()]));
+        skip(&mut out, &REST[1..], "No guest agent for this operating system.");
+        return out;
+    }
+    let mut c = check("vm", "Virtual machine", if network == "bridged" { "fail" } else { "ok" }, format!("{:?} ({guest_os}, network {network}{}).", vm.display_name, if fusion::is_encrypted(&vm.vmx) { ", encrypted" } else { "" }));
+    if network == "bridged" {
+        c = with_fix(c, "user", &["Bridged networking is not supported yet: in VMware Fusion open Virtual Machine > Settings > Network Adapter and choose \"Share with my Mac\" (NAT).".into()]);
+    }
+    out.push(c);
+    //#endregion
+
+    //#region 3. 자격 증명
+    let cr = creds::read();
+    let mut missing: Vec<String> = Vec::new();
+    if fusion::is_encrypted(&vm.vmx) && cr.encryption_pass.is_none() {
+        missing.push("security add-generic-password -U -s xware -a encryption-pass -w    (the VM's encryption password)".into());
+    }
+    if cr.guest_user.is_none() {
+        missing.push("security add-generic-password -U -s xware -a guest-user -w    (the Windows user name)".into());
+    }
+    if cr.guest_pass.is_none() {
+        missing.push("security add-generic-password -U -s xware -a guest-pass -w    (that user's Windows password)".into());
+    }
+    if !missing.is_empty() {
+        let mut steps = vec![KEYCHAIN_HOW.to_string()];
+        steps.extend(missing);
+        steps.push("Then call doctor again.".into());
+        out.push(with_fix(check("credentials", "Credentials", "fail", format!("Missing {} value(s). Guest account source: {}; encryption password source: {}.", steps.len() - 2, cr.guest_source, cr.encryption_source)), "user", &steps));
+        skip(&mut out, &REST[2..], "Needs the credentials first.");
+        return out;
+    }
+    out.push(check("credentials", "Credentials", "ok", format!("Guest account from {}; encryption password from {}. Values are never shown.", cr.guest_source, cr.encryption_source)));
+    //#endregion
+
+    //#region 4. 전원
+    let mut running = fusion::is_running(&vm.vmx).unwrap_or(false);
+    if !running && fix {
+        let r = start_vm(&vm.vmx, true);
+        did.push(json!({ "did": "started the virtual machine", "ok": r.is_ok(), "detail": r.as_ref().err().map(|e| e.message.clone()) }));
+        running = fusion::is_running(&vm.vmx).unwrap_or(false);
+        if running {
+            // 부팅해서 로그인 화면이 설 때까지
+            for _ in 0..40 {
+                if fusion::vmrun(&["checkToolsState", &vm.vmx], false, Duration::from_secs(20)).map(|c| c.stdout.trim() == "running").unwrap_or(false) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            std::thread::sleep(Duration::from_secs(6));
+        }
+    }
+    if !running {
+        out.push(with_fix(check("power", "VM running", "fail", if fusion::is_suspended(&vm.vmx) { "Suspended." } else { "Powered off." }), "doctor", &["doctor with fix true starts it (or call vm_start).".into()]));
+        skip(&mut out, &REST[3..], "Needs the VM running first.");
+        return out;
+    }
+    out.push(check("power", "VM running", "ok", "Running."));
+    //#endregion
+
+    //#region 5. VMware Tools
+    let tools = fusion::vmrun(&["checkToolsState", &vm.vmx], false, Duration::from_secs(30)).map(|c| c.stdout.trim().to_string()).unwrap_or_else(|e| e.message);
+    // 허브가 방금 떴으면 도는 에이전트가 아직 다시 걸지 않았을 수 있다(5초 안에 건다) — 섣불리 「끊겼다」고 하지 않는다
+    let mut connected = agent_here(server, &vm.vmx);
+    for _ in 0..14 {
+        if connected || agent::token(&vm.vmx).is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        connected = agent_here(server, &vm.vmx);
+    }
+    if tools != "running" && !connected {
+        out.push(with_fix(check("tools", "VMware Tools in the guest", "fail", format!("State: {tools}. Installing the agent and signing in need VMware Tools.")), "user", &[
+            "If Windows is still booting, wait a minute and call doctor again.".into(),
+            "Otherwise install VMware Tools: in VMware Fusion choose Virtual Machine > Install VMware Tools, run setup inside Windows, restart the guest.".into(),
+        ]));
+        skip(&mut out, &REST[4..], "Needs VMware Tools first.");
+        return out;
+    }
+    out.push(check("tools", "VMware Tools in the guest", if tools == "running" { "ok" } else { "warn" }, format!("State: {tools}.")));
+    //#endregion
+
+    //#region 6. 로그인과 에이전트
+    let mut connected = connected;
+    let mut at_sign_in = None;
+    if !connected {
+        match guest_processes(&vm.vmx) {
+            Ok(list) => {
+                let has = |n: &str| list.iter().any(|p| p.contains(n));
+                at_sign_in = Some(has("logonui.exe") || !has("explorer.exe"));
+            }
+            Err(e) if e.code == "guest_auth_failed" => {
+                out.push(with_fix(check("signin", "Signed in to the guest desktop", "fail", "VMware rejected the stored Windows user name or password."), "user", &[KEYCHAIN_HOW.to_string(), "security add-generic-password -U -s xware -a guest-user -w".into(), "security add-generic-password -U -s xware -a guest-pass -w".into()]));
+                skip(&mut out, &REST[5..], "Needs working guest credentials first.");
+                return out;
+            }
+            Err(_) => {}
+        }
+        if at_sign_in == Some(true) && fix {
+            let r = login(server, &json!({ "vm": vm.vmx, "waitForAgentMs": 60000 }));
+            did.push(json!({ "did": "signed in at the Windows sign-in screen", "ok": r.as_ref().map(|o| o.result["signedIn"] == true).unwrap_or(false), "detail": r.as_ref().err().map(|e| e.message.clone()) }));
+            connected = agent_here(server, &vm.vmx);
+            at_sign_in = guest_processes(&vm.vmx).ok().map(|list| list.iter().any(|p| p.contains("logonui.exe")) || !list.iter().any(|p| p.contains("explorer.exe")));
+        }
+    }
+    if at_sign_in == Some(true) && !connected {
+        out.push(with_fix(check("signin", "Signed in to the guest desktop", "fail", "Windows is at the lock or sign-in screen; nobody is signed in, so there is no desktop to drive."), "doctor", &["doctor with fix true signs in with the stored credentials (or call vm_login). Look with vm_screenshot if it does not work.".into()]));
+        skip(&mut out, &REST[5..], "Needs a signed-in desktop first.");
+        return out;
+    }
+    out.push(check("signin", "Signed in to the guest desktop", if connected || at_sign_in == Some(false) { "ok" } else { "warn" }, if connected || at_sign_in == Some(false) { "A user is signed in." } else { "Could not measure." }));
+
+    if !connected && fix {
+        let r = install(server, &json!({ "vm": vm.vmx, "autostart": true }));
+        did.push(json!({ "did": "installed and started the guest agent (autostart on)", "ok": r.as_ref().map(|o| o.result["connected"] == true).unwrap_or(false), "detail": r.as_ref().err().map(|e| format!("{}: {}", e.code, e.message)) }));
+        connected = agent_here(server, &vm.vmx);
+    }
+    if !connected {
+        let have_exe = agent_exe().is_ok();
+        let c = check("agent", "Guest agent connected", "fail", if agent::token(&vm.vmx).is_none() { "The guest agent has never been installed in this VM from this Mac." } else { "The guest agent is installed but has not connected (stopped, or the Mac's address on the VM network changed)." });
+        out.push(if have_exe {
+            with_fix(c, "doctor", &["doctor with fix true installs and starts it with autostart (or call agent_install).".into()])
+        } else {
+            with_fix(c, "agent", &["The agent program for Windows is not next to xware-mcp. In the X Ware source folder run: cargo build --release --target x86_64-pc-windows-gnu -p xware-agent   (needs `rustup target add x86_64-pc-windows-gnu` and `brew install mingw-w64`), then call doctor with fix true.".into()])
+        });
+        return out;
+    }
+    //#endregion
+
+    //#region 7. 에이전트의 상태 — 붙었다고 다 되는 것은 아니다
+    match server.agent_call(&vm.vmx, "info", json!({})) {
+        Ok(info) => {
+            let capture = info["capture"].as_str().unwrap_or("unknown").to_string();
+            let scale = info["screen"]["scale"].as_f64().unwrap_or(0.0);
+            out.push(check("agent", "Guest agent connected", "ok", format!("Version {} ({}), screen {}x{} at {}% scale, capture {}.", info["agentVersion"].as_str().unwrap_or("?"), info["agentArch"].as_str().unwrap_or("?"), info["screen"]["primary"]["w"], info["screen"]["primary"]["h"], (scale * 100.0).round(), capture)));
+            if !capture.contains("dxgi") {
+                out.push(check("capture", "Fast screen capture", "warn", format!("Using {capture}, the slower path (about 120-290 ms a full frame instead of 25-65). agent_bench says why the GPU path is down.")));
+            }
+        }
+        Err(e) => out.push(with_fix(check("agent", "Guest agent connected", "fail", format!("Connected but not answering: {}: {}", e.code, e.message)), "doctor", &["doctor with fix true reinstalls and restarts it.".into()])),
+    }
+    //#endregion
+
+    //#region 8. 막지는 않지만 알아 둘 것
+    let fw = std::process::Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw").arg("--getglobalstate").output().map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase()).unwrap_or_default();
+    if fw.contains("enabled") {
+        out.push(check("firewall", "macOS firewall", "warn", "On. The agent connects in to this Mac on port 47810; if it ever fails to connect, allow incoming connections for xware-mcp in System Settings > Network > Firewall. (Not measured with the firewall on.)"));
+    }
+    match fusion::snapshots(&vm.vmx) {
+        Ok(list) if list.is_empty() => out.push(with_fix(check("snapshot", "A snapshot to go back to", "warn", "This VM has no snapshot, so a bad install or setting cannot be undone."), "agent", &["Ask the user, then call snapshot_create with a name such as \"baseline\".".into()])),
+        _ => {}
+    }
+    //#endregion
+    out
+}
+//#endregion
+
+//#region 켜기
+/// VM 을 켠다. 실측(2026-11-27): Fusion 앱이 떠 있지 않으면 `start … gui` 는 "The operation is not supported" 로
+/// 곧바로 거절되고, `nogui` 는 VM 을 켜지만 **vmrun 자신은 돌아오지 않는다**(200초 넘게). 그래서 창 있는 켜기가
+/// 거절되면 창 없이 켜고, vmrun 이 끝나기를 기다리지 않고 「도는가」를 재어서 답한다
+fn start_vm(vmx: &str, gui: bool) -> Res<Output> {
+    let started = std::time::Instant::now();
+    let mut headless = !gui;
+    if gui {
+        match fusion::vmrun(&["start", vmx, "gui"], false, Duration::from_secs(180)) {
+            Ok(_) => return plain(json!({ "started": true, "running": fusion::is_running(vmx).ok(), "window": true, "elapsedMs": started.elapsed().as_millis() as u64 })),
+            Err(e) if e.message.to_lowercase().contains("not supported") => headless = true,
+            Err(e) => return Err(e),
+        }
+    }
+    let path = vmx.to_string();
+    std::thread::spawn(move || {
+        let _ = fusion::vmrun(&["start", &path, "nogui"], false, Duration::from_secs(600));
+    });
+    let mut running = false;
+    for _ in 0..120 {
+        std::thread::sleep(Duration::from_millis(500));
+        if fusion::is_running(vmx).unwrap_or(false) {
+            running = true;
+            break;
+        }
+    }
+    if !running {
+        return Err(Fail::new("vm_start_failed", "The virtual machine did not come up within 60 s. Open VMware Fusion and start it there to see what it says (a missing disk, a prompt that needs an answer)."));
+    }
+    plain(json!({ "started": true, "running": true, "window": !headless, "elapsedMs": started.elapsed().as_millis() as u64,
+        "note": if headless { Value::from("Started without a window, because VMware Fusion refused to open one (it does when the Fusion app is not running). The VM works the same; open VMware Fusion to see its window. The guest is booting now: after a boot it stops at the sign-in screen, so call vm_login next.") } else { Value::Null } }))
+}
+//#endregion
 
 //#region VM 바깥에서 찍기·로그인
 /// VM 화면을 바깥에서 찍는다: vmcli(0.9초)가 먼저, 안 되면 vmrun

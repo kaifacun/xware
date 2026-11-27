@@ -94,9 +94,9 @@ impl Hub {
         match self.raw(&store::vm_key(vmx), session, op, args) {
             // 까닭이 여럿이고 허브는 가르지 못한다 — 여기서 아는 만큼 가른다
             Err(e) if e.code == "agent_not_connected" => Err(if token(vmx).is_none() {
-                Fail::new("agent_not_installed", "No agent has been installed in this virtual machine from this Mac (there is no agent token for it). Call agent_install. Until then only the host tools (power, snapshots, vm_screenshot) work.")
+                Fail::new("agent_not_installed", "No agent has been installed in this virtual machine from this Mac (there is no agent token for it). Call doctor with fix true (it installs and starts the agent), or agent_install. Until then only the host tools (power, snapshots, vm_screenshot) work.")
             } else {
-                Fail::new("agent_not_connected", "The agent in this virtual machine is installed but has not called in to this Mac. Either the VM is not running, nobody is logged in to its desktop, the agent was stopped, or it was installed before the Mac's address on the VM network changed. A running agent redials within 5 seconds, so try again shortly; vm_state says whether the VM is up, vm_screenshot shows its display, and agent_install plants and starts it again.")
+                Fail::new("agent_not_connected", "The agent in this virtual machine is installed but has not called in to this Mac. Either the VM is not running, nobody is logged in to its desktop, the agent was stopped, or it was installed before the Mac's address on the VM network changed. A running agent redials within 5 seconds, so try again shortly; if it stays down call doctor, which finds the cause and with fix true starts the VM, signs in and restarts the agent.")
             }),
             Err(e) if e.code == "agent_connection_lost" || e.code == "agent_timeout" => Err(Fail::new(&e.code, format!("{} Whether the action took effect is unknown and X Ware does not repeat it: look at the screen before sending it again.", e.message))),
             other => other,
