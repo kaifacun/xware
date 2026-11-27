@@ -122,4 +122,4 @@ XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
 
 ## License
 
-Not chosen yet. Until a license file is added, all rights are reserved.
+[MIT](LICENSE).

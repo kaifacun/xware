@@ -73,6 +73,15 @@ pub fn screenshot(vmx: &str, png: &str) -> Res<Call> {
 }
 //#endregion
 
+//#region 스냅샷
+/// 스냅샷을 만든다(켜진 VM 이면 메모리 상태까지). 실측(2026-11-27): 암호화된 VM 에서 `vmrun snapshot` 은
+/// "Authentication for encrypted virtual machine failed" 로 실패했고(다른 vmrun 명령은 같은 비밀번호로 된다),
+/// `vmcli Snapshot Take -m` 은 15초에 만들었다(4GB 메모리, 만드는 동안 게스트 에이전트 연결 유지)
+pub fn snapshot_take(vmx: &str, name: &str) -> Res<Call> {
+    vmcli(vmx, &["Snapshot", "Take", "-m", name], Duration::from_secs(600))
+}
+//#endregion
+
 //#region 글쇠
 /// 글쇠 하나(조합 글쇠와 함께)를 눌렀다 뗀다. `usage` 0 이면 조합 글쇠만
 pub fn key(vmx: &str, usage: u8, mods: u8) -> Res<Call> {
