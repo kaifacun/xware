@@ -158,6 +158,57 @@ fn move_to(x: i32, y: i32) -> u32 {
     send(&[mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny, 0)])
 }
 
+//#region 권한이 더 높은 창 — 윈도우는 낮은 권한의 프로세스가 넣는 입력을 **말없이 버린다**(UIPI)
+/// 맨 앞 창의 프로세스가 관리자 권한으로 도는가. 토큰을 못 열면(권한이 더 높다) 그렇다고 본다
+fn foreground_elevated() -> Option<bool> {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token);
+        let _ = CloseHandle(process);
+        if opened.is_err() {
+            return Some(true);
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut returned = 0u32;
+        let ok = GetTokenInformation(token, TokenElevation, Some(&mut elevation as *mut _ as *mut _), size_of::<TOKEN_ELEVATION>() as u32, &mut returned).is_ok();
+        let _ = CloseHandle(token);
+        ok.then_some(elevation.TokenIsElevated != 0)
+    }
+}
+
+const BLOCKED_HOW: &str = "The agent runs with normal rights and Windows silently discards input it sends while an administrator window is in front (SendInput still reports success). Looking still works (screenshot, windows, scene with ocr true). To act on that window use the keyboard from outside the VM: vm_key and vm_type (alt+f4 closes it, alt+tab leaves it); there is no mouse on that path.";
+
+/// 커서를 그 점으로 옮기고 **정말 갔는지** 본다. 가지 않았으면 입력이 버려진 것이다 — 보냈다고 답하지 않는다
+fn aim(x: i32, y: i32) -> Result<u32, OpError> {
+    let sent = move_to(x, y);
+    let mut p = POINT::default();
+    if unsafe { GetCursorPos(&mut p) }.is_ok() && ((p.x - x).abs() > 3 || (p.y - y).abs() > 3) {
+        // 화면 밖 좌표는 가장자리에 붙는다 — 그것은 막힌 것이 아니다
+        let v = virtual_screen();
+        let inside = x >= v.x && y >= v.y && x < v.x + v.w && y < v.y + v.h;
+        if inside {
+            return Err(err("input_blocked", format!("The pointer did not move to {x},{y} (it is at {},{}), so nothing was clicked. {}{BLOCKED_HOW}", p.x, p.y, if foreground_elevated() == Some(true) { "The window in front runs as administrator. " } else { "" })));
+        }
+    }
+    Ok(sent)
+}
+
+/// 글쇠가 닿을 수 있는가. 닿지 않을 줄 알면서 보내고 "보냈다" 고 답하지 않는다
+fn keyboard_reach() -> Result<(), OpError> {
+    if foreground_elevated() == Some(true) && elevated() != Some(true) {
+        return Err(err("input_blocked", format!("The window in front runs as administrator, so the keys were not sent. {BLOCKED_HOW}")));
+    }
+    Ok(())
+}
+//#endregion
+
 fn button_flags(b: Button) -> (MOUSE_EVENT_FLAGS, MOUSE_EVENT_FLAGS, VIRTUAL_KEY) {
     match b {
         Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON),
@@ -580,7 +631,7 @@ impl Desktop for WindowsDesktop {
     }
 
     fn pointer_move(&self, args: MoveArgs) -> OpResult {
-        let sent = move_to(args.x, args.y);
+        let sent = aim(args.x, args.y)?;
         std::thread::sleep(Duration::from_millis(20));
         Ok(json!({ "sent": sent, "cursor": cursor() }))
     }
@@ -589,7 +640,7 @@ impl Desktop for WindowsDesktop {
         let count = args.count.unwrap_or(1).clamp(1, 3);
         let (down, up, _) = button_flags(args.button);
         let before = unsafe { GetForegroundWindow() };
-        let mut sent = move_to(args.x, args.y);
+        let mut sent = aim(args.x, args.y)?;
         std::thread::sleep(Duration::from_millis(30));
         let landed = cursor();
         {
@@ -621,7 +672,7 @@ impl Desktop for WindowsDesktop {
         if args.dx == 0 && args.dy == 0 {
             return Err(err("nothing_to_scroll", "Give dy (positive scrolls down) or dx (positive scrolls right), in wheel notches."));
         }
-        let mut sent = move_to(args.x, args.y);
+        let mut sent = aim(args.x, args.y)?;
         std::thread::sleep(Duration::from_millis(30));
         let landed = cursor();
         // 눈금 하나씩 보낸다 — 한 번에 큰 값을 받지 않는 앱이 있다
@@ -641,7 +692,7 @@ impl Desktop for WindowsDesktop {
         let started = Instant::now();
         let steps = args.steps.unwrap_or(12).clamp(1, 200);
         let (down, up, vk) = button_flags(args.button);
-        move_to(args.x, args.y);
+        aim(args.x, args.y)?;
         std::thread::sleep(Duration::from_millis(40));
         let grabbed_at = cursor();
         let mods = HeldModifiers::press(&args.modifiers)?;
@@ -674,6 +725,7 @@ impl Desktop for WindowsDesktop {
     }
 
     fn type_text(&self, args: TypeArgs) -> OpResult {
+        keyboard_reach()?;
         let started = Instant::now();
         let focus = self.focus().unwrap_or(Value::Null);
         let automation = uia().ok();
@@ -825,6 +877,7 @@ impl Desktop for WindowsDesktop {
     }
 
     fn key(&self, args: KeyArgs) -> OpResult {
+        keyboard_reach()?;
         let (vk, extended) = key_vk(&args.key)?;
         let count = args.count.unwrap_or(1).clamp(1, 200);
         let mut sent = 0u32;
