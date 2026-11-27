@@ -22,8 +22,17 @@ use xware_proto::{auth, Response, HELLO_TIMEOUT_MS, HUB_PORT};
 use crate::store;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// 요원이 답하기를 기다리는 한도. 긴 끌기(누름 10초 + 멈춤 10초)와 느린 관찰을 품는다
-const AGENT_REPLY: Duration = Duration::from_secs(90);
+/// 요원이 답하기를 기다리는 한도. 요원 안의 가장 긴 일(`wait_for` 120초, 손짓 뒤 `until` 120초 + 지켜보기 15초)보다 길어야 한다 —
+/// 짧으면 요원은 아직 기다리는데 맥 쪽이 먼저 "결과 불명" 이라 답한다
+const AGENT_REPLY: Duration = Duration::from_secs(150);
+
+/// 이 실행 파일의 지문(판본 + 크기 + 고친 때). 다시 지으면 판본 글자는 그대로라도 지문이 달라져, 묵은 허브를 알아본다
+pub fn build_id() -> String {
+    let meta = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok());
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let mtime = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    format!("{VERSION}-{size}-{mtime}")
+}
 
 pub fn socket_path() -> PathBuf {
     store::root().join("hub.sock")
@@ -154,7 +163,7 @@ fn send_to_agent(link: &Link, id: u64, session: &str, op: &str, args: Value) -> 
 //#endregion
 
 //#region 세션 쪽 (유닉스 소켓 — 파일 권한 0600 이 곧 인증이다)
-fn serve_client(stream: UnixStream, links: Links, ids: Arc<AtomicU64>) {
+fn serve_client(stream: UnixStream, links: Links, ids: Arc<AtomicU64>, build: Arc<String>) {
     let Ok(mut writer) = stream.try_clone() else { return };
     let mut reader = BufReader::new(stream);
     // 이 연결이 손댄 (VM, 세션) — 끊기면 쥐던 손을 놓게 한다
@@ -169,7 +178,7 @@ fn serve_client(stream: UnixStream, links: Links, ids: Arc<AtomicU64>) {
         let reply = match op {
             "hub_info" => {
                 let agents: Vec<Value> = links.lock().unwrap().iter().map(|(vm, l)| json!({ "vm": vm, "peer": l.peer, "connectedSecs": l.since.elapsed().as_secs(), "os": l.info.get("os"), "arch": l.info.get("arch"), "agentVersion": l.info.get("agentVersion") })).collect();
-                json!({ "id": id, "ok": true, "result": { "version": VERSION, "pid": std::process::id(), "port": HUB_PORT, "agents": agents } })
+                json!({ "id": id, "ok": true, "result": { "version": VERSION, "build": build.as_str(), "pid": std::process::id(), "port": HUB_PORT, "agents": agents } })
             }
             "hub_exit" => {
                 let _ = writeln!(writer, "{}", json!({ "id": id, "ok": true, "result": { "exiting": true } }));
@@ -250,6 +259,8 @@ pub fn serve() -> ! {
     log(&format!("hub up version={VERSION} pid={} port={HUB_PORT}", std::process::id()));
     let links: Links = Arc::new(Mutex::new(HashMap::new()));
     let ids = Arc::new(AtomicU64::new(1));
+    // 뜰 때의 지문을 쥔다 — 그 뒤에 파일이 갈려도 이 허브는 옛 것이다
+    let build = Arc::new(build_id());
     {
         let links = links.clone();
         std::thread::spawn(move || {
@@ -260,8 +271,8 @@ pub fn serve() -> ! {
         });
     }
     for stream in unix.incoming().flatten() {
-        let (links, ids) = (links.clone(), ids.clone());
-        std::thread::spawn(move || serve_client(stream, links, ids));
+        let (links, ids, build) = (links.clone(), ids.clone(), build.clone());
+        std::thread::spawn(move || serve_client(stream, links, ids, build));
     }
     std::process::exit(0)
 }

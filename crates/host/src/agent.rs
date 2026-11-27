@@ -25,7 +25,8 @@ pub struct Hub {
 
 fn dial() -> Option<UnixStream> {
     let s = UnixStream::connect(hub::socket_path()).ok()?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(120)));
+    // 허브가 요원을 기다리는 한도(150초)보다 길게
+    let _ = s.set_read_timeout(Some(Duration::from_secs(170)));
     Some(s)
 }
 
@@ -57,7 +58,7 @@ impl Hub {
             let writer = stream.try_clone().map_err(|e| Fail::new("hub_unavailable", e.to_string()))?;
             let mut hub = Hub { reader: BufReader::new(stream), writer, next_id: 1 };
             let info = hub.raw("", "", "hub_info", json!({}))?;
-            if info.get("version").and_then(|v| v.as_str()) == Some(hub::VERSION) || attempt == 1 {
+            if info.get("build").and_then(|v| v.as_str()) == Some(hub::build_id().as_str()) || attempt == 1 {
                 return Ok(hub);
             }
             // ⚠️ 묵은 허브를 내리면 거기 붙어 있던 다른 세션의 연결도 끊긴다(그 세션은 다음 호출에서 다시 붙는다)

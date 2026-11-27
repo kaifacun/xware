@@ -47,8 +47,11 @@ pub trait Desktop {
     //#region 눈 — 날것만 낸다. 줄이기·견주기·번호 붙이기는 OS 와 무관한 `ops` 가 한다
     fn screen_rect(&self) -> Rect;
     fn grab(&self, r: Rect) -> Result<Frame, OpError>;
-    /// 화면이 `quiet_ms` 동안 가만히 있을 때까지(길어도 `max_ms`) 지켜보고 그동안 바뀐 곳을 낸다
-    fn settle(&self, quiet_ms: u64, max_ms: u64) -> Settled;
+    /// 화면이 `quiet_ms` 동안 가만히 있을 때까지(길어도 `max_ms`) 지켜보고, **`since` 뒤로** 바뀐 곳을 낸다.
+    /// `since` 는 손짓을 보낸 때다 — 그 사이 다른 기다림이 장을 먼저 받아 갔어도 바뀐 곳을 잃지 않는다
+    fn settle(&self, quiet_ms: u64, max_ms: u64, since: std::time::Instant) -> Settled;
+    /// 그 점에 있는 요소와 그 조상들의 (역할, 이름) — 안쪽에서 바깥으로. 번호가 아직 그 요소를 가리키는지 볼 때 쓴다
+    fn element_chain_at(&self, x: i32, y: i32) -> Vec<(&'static str, String)>;
     /// (지금 선 캡처 길, 더 빠른 길이 서지 않았으면 그 까닭)
     fn capture_backend(&self) -> (String, Option<String>);
     /// 창 하나. None 이면 맨 앞 창

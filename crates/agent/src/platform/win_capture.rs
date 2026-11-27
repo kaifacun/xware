@@ -197,7 +197,7 @@ impl Dxgi {
 //#region 눈 스레드 — DXGI 물건들은 한 스레드에 산다
 enum Req {
     Grab(Rect, Sender<Result<Frame, OpError>>),
-    Settle { quiet_ms: u64, max_ms: u64, reply: Sender<Settled> },
+    Settle { quiet_ms: u64, max_ms: u64, since: Instant, reply: Sender<Settled> },
     Backend(Sender<(String, Option<String>)>),
 }
 
@@ -224,7 +224,42 @@ pub fn eye() -> &'static Eye {
             };
             // 칸마다의 움직임 내력 — 호출을 넘어 산다(줄곧 움직이는 곳을 한 번 배우면 다음 손짓은 바로 멎는다)
             let mut motion = Motion::default();
-            for req in rx {
+            let mut last_try = Instant::now();
+            loop {
+                //#region 일이 없을 때 — 가끔 장을 받아 움직임 내력을 잇는다
+                // 모델이 생각하는 몇 초 동안 내력이 끊기면 줄곧 움직이는 곳을 손짓마다 처음부터 다시 배워야 한다(재어 보니 그랬다)
+                let req = match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(r) => r,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        match dxgi.as_mut() {
+                            Some(d) => match d.pump(0) {
+                                Ok(Some(rects)) => motion.feed(&rects, Instant::now()),
+                                Ok(None) => {}
+                                Err(e) => {
+                                    dxgi = None;
+                                    why_not = Some(e);
+                                    last_try = Instant::now();
+                                }
+                            },
+                            // ★ GPU 길은 화면이 보안 바탕화면(UAC)으로 넘어가면 끊긴다. 한 번 다시 세우다 말면
+                            //   그 뒤로 영영 느린 길에 남는다 — 몇 초마다 다시 세워 본다
+                            None if last_try.elapsed() > Duration::from_secs(3) => {
+                                last_try = Instant::now();
+                                match Dxgi::new() {
+                                    Ok(d) => {
+                                        dxgi = Some(d);
+                                        why_not = None;
+                                    }
+                                    Err(e) => why_not = Some(e),
+                                }
+                            }
+                            None => {}
+                        }
+                        continue;
+                    }
+                };
+                //#endregion
                 match req {
                     Req::Backend(reply) => {
                         let _ = reply.send((if dxgi.is_some() { "dxgi-desktop-duplication".into() } else { "gdi".into() }, why_not.clone()));
@@ -236,7 +271,11 @@ pub fn eye() -> &'static Eye {
                             let mut failed = None;
                             loop {
                                 match d.pump(0) {
-                                    Ok(Some(_)) => continue,
+                                    // 찍느라 받은 장의 바뀐 곳도 내력에 남긴다 — 찍기가 손짓의 결과를 삼키지 않게
+                                    Ok(Some(rects)) => {
+                                        motion.feed(&rects, Instant::now());
+                                        continue;
+                                    }
                                     Ok(None) => break,
                                     Err(e) => {
                                         failed = Some(e);
@@ -252,19 +291,35 @@ pub fn eye() -> &'static Eye {
                         }
                         let _ = reply.send(out.unwrap_or_else(|| gdi_grab(r)));
                     }
-                    Req::Settle { quiet_ms, max_ms, reply } => {
+                    Req::Settle { quiet_ms, max_ms, since, reply } => {
                         let started = Instant::now();
                         let mut frames = 0u32;
                         let mut settled = false;
                         let mut measured = true;
+                        let covers_gesture = dxgi.is_some();
                         // 멎음 = **참으로 바뀐** 마지막 때로부터 quiet_ms 가 지났다(줄곧 움직이는 칸은 세지 않는다)
                         let quiet_left = |motion: &Motion| {
-                            let last = motion.split(started).2.unwrap_or(started);
+                            let last = motion.split(since).2.unwrap_or(since);
                             quiet_ms.saturating_sub(last.elapsed().as_millis() as u64)
                         };
                         if let Some(d) = dxgi.as_mut() {
                             let mut failed = None;
+                            // ★ 먼저 밀린 장을 다 받는다. 손짓 자체가 조용한 시간보다 오래 걸렸으면(글쇠 조합은 150ms 를 넘는다)
+                            //   한 번도 보지 않고 "멎었고 바뀐 것 없다" 고 답하게 된다 — UAC 창을 띄운 손짓에 그렇게 답했었다(실측)
                             loop {
+                                match d.pump(0) {
+                                    Ok(Some(rects)) => {
+                                        frames += 1;
+                                        motion.feed(&rects, Instant::now());
+                                    }
+                                    Ok(None) => break,
+                                    Err(e) => {
+                                        failed = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                            while failed.is_none() {
                                 let left = max_ms.saturating_sub(started.elapsed().as_millis() as u64);
                                 let need = quiet_left(&motion);
                                 if need == 0 {
@@ -297,7 +352,8 @@ pub fn eye() -> &'static Eye {
                             let mut prev = gdi_grab(screen).ok();
                             measured = prev.is_some();
                             while measured {
-                                if quiet_left(&motion) == 0 {
+                                // 이 길은 지켜보기 시작한 뒤만 안다 — 적어도 조용한 시간만큼은 실제로 보고 나서 멎었다고 한다
+                                if quiet_left(&motion) == 0 && started.elapsed().as_millis() as u64 >= quiet_ms {
                                     settled = true;
                                     break;
                                 }
@@ -314,8 +370,8 @@ pub fn eye() -> &'static Eye {
                                 prev = Some(next);
                             }
                         }
-                        let (changed, ambient, _) = motion.split(started);
-                        let _ = reply.send(Settled { settled, changed, ambient, frames, waited_ms: started.elapsed().as_millis() as u64, measured });
+                        let (changed, ambient, _) = motion.split(since);
+                        let _ = reply.send(Settled { settled, changed, ambient, frames, waited_ms: started.elapsed().as_millis() as u64, measured, covers_gesture });
                     }
                 }
             }
@@ -330,10 +386,10 @@ impl Eye {
         self.0.send(Req::Grab(r, tx)).map_err(|_| err("capture_failed", "the capture thread is gone"))?;
         rx.recv().map_err(|_| err("capture_failed", "the capture thread is gone"))?
     }
-    pub fn settle(&self, quiet_ms: u64, max_ms: u64) -> Settled {
+    pub fn settle(&self, quiet_ms: u64, max_ms: u64, since: Instant) -> Settled {
         let (tx, rx) = channel();
-        let none = Settled { settled: false, changed: Vec::new(), ambient: Vec::new(), frames: 0, waited_ms: 0, measured: false };
-        if self.0.send(Req::Settle { quiet_ms, max_ms, reply: tx }).is_err() {
+        let none = Settled { settled: false, changed: Vec::new(), ambient: Vec::new(), frames: 0, waited_ms: 0, measured: false, covers_gesture: false };
+        if self.0.send(Req::Settle { quiet_ms, max_ms, since, reply: tx }).is_err() {
             return none;
         }
         rx.recv().unwrap_or(none)

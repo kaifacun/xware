@@ -9,3 +9,6 @@ license.workspace = true
 xware-proto = { path = "../proto" }
 xware-host = { path = "../host" }
 serde_json = "1"
+
+[dev-dependencies]
+serde_json = "1"

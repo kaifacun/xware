@@ -22,6 +22,9 @@ pub struct Settled {
     pub waited_ms: u64,
     /// false 면 지켜보지 못했다(캡처가 안 됐다) — "안 바뀌었다" 와 다르다
     pub measured: bool,
+    /// 손짓을 보낸 때부터 빠짐없이 보았는가. GPU 길은 OS 가 그 사이 바뀐 곳을 쌓아 주어 참이고,
+    /// GDI 길은 지켜보기 시작한 뒤만 알아 거짓이다 — 그때의 "바뀐 것 없음" 은 "모름" 이다
+    pub covers_gesture: bool,
 }
 
 //#region 줄곧 움직이는 곳을 가려낸다
@@ -39,9 +42,11 @@ struct Cell {
 const CELL: i32 = 64;
 /// 이만큼 이어서, 이만큼 여러 번 바뀐 칸은 배경 움직임이다
 const AMBIENT_SPAN_MS: u128 = 450;
-const AMBIENT_COUNT: u32 = 5;
+const AMBIENT_COUNT: u32 = 3;
 /// 이만큼 조용했던 칸은 잊는다(움직임이 멎었으면 다시 보통 칸이다)
-const FORGET_MS: u128 = 2500;
+// 쉬는 동안에는 250ms 마다만 장을 받으므로(눈 스레드) 내력이 성기다 — 짧게 잊으면 반짝임의 칸들이
+// 손짓마다 "처음 보는 칸" 이 되어 다시 0.5초씩 기다린다(실측: 5초 간격 손짓에서 471~576ms)
+const FORGET_MS: u128 = 8000;
 
 impl Default for Motion {
     fn default() -> Self {
@@ -67,8 +72,10 @@ impl Motion {
         }
     }
 
-    fn is_ambient(c: &Cell) -> bool {
-        c.count >= AMBIENT_COUNT && c.last.duration_since(c.first).as_millis() >= AMBIENT_SPAN_MS
+    /// ★ `since`(손짓을 보낸 때) **전부터** 줄곧 움직이던 칸만 배경 움직임이다. 손짓이 일으킨 긴 변화(설치 막대)는
+    ///   지켜보는 도중에 배경으로 바뀌지 않는다 — 그러면 아직 움직이는데 "멎었다" 고 답하게 된다
+    fn is_ambient(c: &Cell, since: std::time::Instant) -> bool {
+        c.first < since && c.count >= AMBIENT_COUNT && c.last.duration_since(c.first).as_millis() >= AMBIENT_SPAN_MS
     }
 
     /// `since` 뒤로 바뀐 칸들을 (참으로 바뀐 곳, 줄곧 움직이는 곳, 참으로 바뀐 마지막 때) 로 가른다
@@ -79,7 +86,7 @@ impl Motion {
                 continue;
             }
             let r = Rect { x: key.0 * CELL, y: key.1 * CELL, w: CELL, h: CELL };
-            if Self::is_ambient(c) {
+            if Self::is_ambient(c, since) {
                 ambient.push(r);
             } else {
                 real.push(r);
@@ -344,17 +351,24 @@ mod tests {
         let t0 = Instant::now();
         let shimmer = Rect { x: 640, y: 0, w: 60, h: 60 };
         let click_result = Rect { x: 100, y: 500, w: 200, h: 40 };
-        m.feed(&[click_result], t0 + Duration::from_millis(20));
-        for i in 0..12 {
+        let progress_bar = Rect { x: 1000, y: 900, w: 60, h: 20 };
+        // 반짝임은 손짓 전부터 돌고 있었다
+        for i in 0..10 {
             m.feed(&[shimmer], t0 + Duration::from_millis(i * 60));
         }
-        let (real, ambient, last_real) = m.split(t0);
-        assert_eq!(ambient.len(), 1, "the shimmer is ambient");
+        let gesture = t0 + Duration::from_millis(700);
+        m.feed(&[click_result], gesture + Duration::from_millis(20));
+        // 손짓이 일으킨 막대는 오래 움직여도 배경이 아니다
+        for i in 0..12 {
+            m.feed(&[shimmer, progress_bar], gesture + Duration::from_millis(40 + i * 60));
+        }
+        let (real, ambient, last_real) = m.split(gesture);
+        assert_eq!(ambient.len(), 1, "only the shimmer is ambient: {ambient:?}");
         assert!(ambient[0].x <= 640 && ambient[0].x + ambient[0].w >= 700);
-        assert!(real.iter().all(|r| r.y >= 448), "the click result is real and the shimmer is not in it: {real:?}");
-        assert!(!real.is_empty());
-        // 참으로 바뀐 마지막 때는 반짝임이 아니라 클릭 결과의 때다
-        assert_eq!(last_real, Some(t0 + Duration::from_millis(20)));
+        assert!(real.iter().any(|r| r.y >= 448 && r.y < 600), "the click result is real: {real:?}");
+        assert!(real.iter().any(|r| r.y >= 896), "the progress bar the gesture started stays real: {real:?}");
+        // 아직 움직이는 것이 있으므로 "참으로 바뀐 마지막 때" 는 막대의 마지막 때다
+        assert_eq!(last_real, Some(gesture + Duration::from_millis(40 + 11 * 60)));
     }
 
     #[test]

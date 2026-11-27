@@ -142,7 +142,8 @@ pub struct Scene {
     pub id: u64,
     pub window: i64,
     pub rect: Rect,
-    pub centers: Vec<(i32, i32)>,
+    /// 과녁마다 (한가운데 x, y, 역할, 이름) — 번호로 누를 때 그 자리에 아직 그것이 있는지 본다
+    pub targets: Vec<(i32, i32, &'static str, String)>,
 }
 
 #[derive(Default)]
@@ -171,27 +172,28 @@ pub fn scene(d: &dyn Desktop, store: &mut SceneStore, args: SceneArgs) -> Result
     store.seq += 1;
     let id = store.seq;
     let centers: Vec<(i32, i32)> = picked.iter().map(|e| (e.rect.x + e.rect.w / 2, e.rect.y + e.rect.h / 2)).collect();
-    // 한 줄에 하나: [번호, 역할, 이름, x, y] — x·y 는 한가운데의 화면 좌표다
+    // ★ 한 줄에 하나, 짧게: [번호, 역할, 이름, x, y] (+ "focused"·"password"). x·y 는 한가운데의 화면 좌표다.
+    //   모델이 읽는 글자 수가 곧 값이다 — 열 이름을 줄마다 되풀이하지 않는다
     let targets: Vec<Value> = picked.iter().zip(&centers).enumerate().map(|(i, (e, c))| {
-        let mut row = json!({ "n": i + 1, "role": e.role, "name": e.name, "x": c.0, "y": c.1, "w": e.rect.w, "h": e.rect.h });
+        let mut row = vec![json!(i + 1), json!(e.role), json!(e.name), json!(c.0), json!(c.1)];
         if e.focused {
-            row["focused"] = true.into();
+            row.push("focused".into());
         }
         if e.password {
-            row["password"] = true.into();
+            row.push("password".into());
         }
-        row
+        Value::Array(row)
     }).collect();
-    store.last = Some(Scene { id, window: all.window.id, rect: all.window.rect, centers });
+    store.last = Some(Scene { id, window: all.window.id, rect: all.window.rect, targets: picked.iter().zip(&centers).map(|(e, c)| (c.0, c.1, e.role, e.name.clone())).collect() });
 
     let mut out = json!({
         "scene": id,
         "window": win_json(&all.window),
         "screen": rect_json(screen),
+        "targetColumns": ["n", "role", "name", "x", "y"],
         "targets": targets,
         "counts": { "nodes": all.nodes, "actionable": total, "listed": targets.len() },
         "truncated": total > targets.len(),
-        "snapshot": SNAPSHOT_NOTE,
         "elapsedMs": started.elapsed().as_millis() as u64,
     });
     if targets.is_empty() {
@@ -232,7 +234,15 @@ pub fn resolve_target(d: &dyn Desktop, store: &SceneStore, scene: u64, n: u64) -
         }
         Some(_) => {}
     }
-    last.centers.get((n as usize).wrapping_sub(1)).copied().ok_or_else(|| err("bad_args", format!("Scene {scene} has targets 1 to {}; there is no target {n}.", last.centers.len())))
+    let (x, y, role, name) = last.targets.get((n as usize).wrapping_sub(1)).cloned().ok_or_else(|| err("bad_args", format!("Scene {scene} has targets 1 to {}; there is no target {n}.", last.targets.len())))?;
+    // ★ 창이 그 자리에 그대로 있어도 **안의 내용**은 바뀌었을 수 있다(설정에서 항목 하나를 누르면 오른쪽이 통째로 바뀐다).
+    //   그 점에 지금 있는 것이 그때의 그것인지 본다. 안쪽 조각(글자·그림)이 잡히므로 조상까지 본다
+    let chain = d.element_chain_at(x, y);
+    if !chain.is_empty() && !chain.iter().any(|(r, nm)| *r == role && *nm == name) {
+        let now = chain.iter().find(|(_, nm)| !nm.is_empty()).or(chain.first()).map(|(r, nm)| format!("{r} {nm:?}")).unwrap_or_default();
+        return Err(err("scene_stale", format!("Target {n} was {role} {name:?}, but what is at that spot now is {now}: the window's content changed after scene {scene} was taken. Nothing was clicked. Call scene again.")));
+    }
+    Ok((x, y))
 }
 //#endregion
 
@@ -260,25 +270,44 @@ impl AfterOpts {
     }
 }
 
-pub fn after(d: &dyn Desktop, store: &mut SceneStore, opts: &AfterOpts, before: &[Win]) -> Value {
+/// 같은 이름의 창이 줄줄이 실리지 않게 묶는다(`Pop-upHost` 15개가 그대로 실렸었다)
+fn grouped(items: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<(Value, u32)> = Vec::new();
+    for v in items {
+        match out.iter_mut().find(|(o, _)| o.get("title") == v.get("title") && o.get("process") == v.get("process")) {
+            Some((_, n)) => *n += 1,
+            None => out.push((v, 1)),
+        }
+    }
+    out.into_iter().map(|(mut v, n)| { if n > 1 { v["count"] = n.into(); } v }).collect()
+}
+
+/// `since` 는 손짓을 보내기 직전의 때다 — 그 뒤로 바뀐 것을 전부 센다
+pub fn after(d: &dyn Desktop, store: &mut SceneStore, opts: &AfterOpts, before: &[Win], since: Instant) -> Value {
     let mut out = Map::new();
     if opts.quiet_ms == 0 {
         out.insert("watched".into(), false.into());
         return Value::Object(out);
     }
-    let settled = d.settle(opts.quiet_ms, opts.max_ms);
+    let settled = d.settle(opts.quiet_ms, opts.max_ms, since);
     let screen = d.screen_rect();
     if !settled.measured {
         // 못 본 것을 "안 바뀌었다" 로 내지 않는다
         out.insert("watched".into(), false.into());
-        out.insert("reason".into(), "the screen could not be captured".into());
+        out.insert("reason".into(), "The screen could not be captured after this gesture, so what it caused is unknown, not nothing. This happens when the gesture brought up a UAC prompt or the lock screen: those live on a separate secure desktop the agent cannot see. vm_screenshot shows it.".into());
         return Value::Object(out);
     }
     let changed = vision::merge(settled.changed.iter().filter_map(|r| vision::clip(*r, screen)).collect(), 24, 6);
     let bounds = vision::bounds(&changed);
     out.insert("settled".into(), settled.settled.into());
     out.insert("waitedMs".into(), settled.waited_ms.into());
-    out.insert("screenChanged".into(), (!changed.is_empty()).into());
+    if changed.is_empty() && !settled.covers_gesture {
+        // 느린 캡처 길에서는 손짓이 도는 동안 바뀐 것을 모른다 — "없다" 고 하지 않는다
+        out.insert("screenChanged".into(), Value::Null);
+        out.insert("screenChangedUnknown".into(), "The fast capture path was not available for this gesture (it drops out for a few seconds after a UAC prompt or a display change), so changes that happened while the gesture was being sent were not seen. Nothing changed after it finished.".into());
+    } else {
+        out.insert("screenChanged".into(), (!changed.is_empty()).into());
+    }
     out.insert("changed".into(), changed.iter().map(|r| rect_json(*r)).collect::<Vec<_>>().into());
     if !settled.ambient.is_empty() {
         // 줄곧 움직이는 곳은 멎음 판정에서 뺐다 — 뺐다는 것과 어디인지를 말한다
@@ -293,10 +322,10 @@ pub fn after(d: &dyn Desktop, store: &mut SceneStore, opts: &AfterOpts, before: 
     let opened: Vec<Value> = now.iter().filter(|w| !before.iter().any(|b| b.id == w.id)).map(win_json).collect();
     let closed: Vec<Value> = before.iter().filter(|b| !now.iter().any(|w| w.id == b.id)).map(|b| json!({ "title": b.title, "process": b.process })).collect();
     if !opened.is_empty() {
-        out.insert("opened".into(), opened.into());
+        out.insert("opened".into(), grouped(opened).into());
     }
     if !closed.is_empty() {
-        out.insert("closed".into(), closed.into());
+        out.insert("closed".into(), grouped(closed).into());
     }
     let foreground = d.window(None);
     out.insert("foreground".into(), foreground.as_ref().map(win_json).unwrap_or(Value::Null));
@@ -406,7 +435,7 @@ pub fn wait_for(d: &dyn Desktop, args: WaitArgs, before: Option<&[Win]>) -> Resu
     let has_other = want_window.is_some() || want_process.is_some() || want_text.is_some();
     if args.stable && (met || !has_other) {
         let left = timeout.saturating_sub(started.elapsed()).as_millis() as u64;
-        let s = d.settle(300, left.max(300));
+        let s = d.settle(300, left.max(300), Instant::now());
         out.insert("stable".into(), if s.measured { s.settled.into() } else { Value::Null });
         met = (met || !has_other) && s.measured && s.settled;
     }

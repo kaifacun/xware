@@ -408,8 +408,24 @@ impl Desktop for WindowsDesktop {
         win_capture::eye().grab(r)
     }
 
-    fn settle(&self, quiet_ms: u64, max_ms: u64) -> Settled {
-        win_capture::eye().settle(quiet_ms, max_ms)
+    fn settle(&self, quiet_ms: u64, max_ms: u64, since: Instant) -> Settled {
+        win_capture::eye().settle(quiet_ms, max_ms, since)
+    }
+
+    fn element_chain_at(&self, x: i32, y: i32) -> Vec<(&'static str, String)> {
+        let mut chain = Vec::new();
+        let Ok(automation) = uia() else { return chain };
+        unsafe {
+            let Ok(walker) = automation.ControlViewWalker() else { return chain };
+            let mut el = automation.ElementFromPoint(POINT { x, y }).ok();
+            // 글자·그림 같은 안쪽 조각이 잡히므로 몇 단계 위까지 본다
+            for _ in 0..8 {
+                let Some(e) = el else { break };
+                chain.push((role_name(e.CurrentControlType().map(|c| c.0).unwrap_or(0)), bstr(e.CurrentName())));
+                el = walker.GetParentElement(&e).ok();
+            }
+        }
+        chain
     }
 
     fn capture_backend(&self) -> (String, Option<String>) {
@@ -661,9 +677,11 @@ impl Desktop for WindowsDesktop {
         let mut confirmed_len = length_before;
         let mut paced = 0u32;
         let mut pace_timeouts = 0u32;
-        // 돌려주는 값: 칸에서 확인하며 가고 있는가
-        let mut wait_for_units = |units: usize| -> bool {
-            let (Some(r), Some(have)) = (reader.as_ref(), confirmed_len) else { return false };
+        // 잇따라 세 번 늘지 않으면 이 칸은 길이로 따라갈 수 없는 칸이다(자동 완성·서식) — 쉼으로 물러선다
+        let mut misses_in_a_row = 0u32;
+        // 돌려주는 값: 0 = 칸을 읽을 수 없다(쉼에 기댄다) · 1 = 들어간 것을 보았다 · 2 = 250ms 안에 들어오지 않았다
+        let mut wait_for_units = |units: usize| -> u8 {
+            let (Some(r), Some(have)) = (reader.as_ref(), confirmed_len) else { return 0 };
             let want = have + units;
             let t = Instant::now();
             loop {
@@ -672,16 +690,27 @@ impl Desktop for WindowsDesktop {
                     Some(n) if n >= want => {
                         confirmed_len = Some(n);
                         paced += 1;
-                        return true;
+                        misses_in_a_row = 0;
+                        return 1;
                     }
-                    Some(n) if t.elapsed() > Duration::from_millis(250) => {
+                    // ★ 길이가 **달라졌으면** 글자는 들어간 것이다 — 선택된 글을 덮어 치면 길이가 준다(실측: "notepad" 가 골라진 칸에
+                    //   "abc" 를 치니 8 → 1 이 되어 "늘지 않았다" 로 읽고 a 를 한 번 더 보내 "aabc" 가 되었다). 지금 길이를 새 기준으로 삼는다
+                    Some(n) if n != have => {
                         confirmed_len = Some(n);
+                        paced += 1;
+                        misses_in_a_row = 0;
+                        return 1;
+                    }
+                    // 길이가 그대로인 채 250ms 가 지났다 = 그 글자는 들어오지 않았다
+                    Some(n) if t.elapsed() > Duration::from_millis(250) => {
                         pace_timeouts += 1;
-                        return true;
+                        misses_in_a_row += 1;
+                        confirmed_len = if misses_in_a_row >= 3 { None } else { Some(n) };
+                        return 2;
                     }
                     None => {
                         confirmed_len = None;
-                        return false;
+                        return 0;
                     }
                     _ => std::thread::sleep(Duration::from_millis(2)),
                 }
@@ -689,7 +718,20 @@ impl Desktop for WindowsDesktop {
         };
         //#endregion
         let mut reading = false;
-        for ch in args.text.replace("\r\n", "\n").chars() {
+        let mut retyped = 0u32;
+        // ★ 한 호출이 끝없이 치고 있지 않게 한다: 맥 쪽은 답을 기다리다 시한에 걸리고, 그러면 "들어갔는지 모른다" 가 되는데
+        //   요원은 계속 치고 있게 된다. 예산이 차면 멈추고 **어디까지 쳤는지**를 말한다
+        const BUDGET: Duration = Duration::from_secs(60);
+        let mut chars_typed = 0usize;
+        let mut stopped_early = false;
+        let normalized = args.text.replace("\r\n", "\n");
+        let total_chars = normalized.chars().count();
+        for ch in normalized.chars() {
+            if started.elapsed() > BUDGET {
+                stopped_early = true;
+                break;
+            }
+            chars_typed += 1;
             if ch == '\n' {
                 // ★ 줄바꿈은 **Enter 글쇠**다. 한 줄 칸에서는 제출이 될 수 있다
                 sent += send(&[vk_event(VK_RETURN, false, false)]);
@@ -711,7 +753,19 @@ impl Desktop for WindowsDesktop {
                     expected += 2;
                     units_typed += 1;
                 }
-                reading = wait_for_units(ch.len_utf16());
+                let mut seen = wait_for_units(ch.len_utf16());
+                if seen == 2 {
+                    // ★ 실측: 8번에 1번, 글자 하나가 250ms 가 지나도 칸에 들어오지 않았다(흘려졌다). 들어오지 않은 것을
+                    //   **읽어서 안** 것이므로 그 글자를 한 번만 다시 보낸다. 두 번은 하지 않는다 — 늦게 온 것이면 두 번 들어간다
+                    for unit in ch.encode_utf16(&mut units).iter() {
+                        send(&[key_input(VIRTUAL_KEY(0), *unit, KEYEVENTF_UNICODE)]);
+                        std::thread::sleep(pause);
+                        send(&[key_input(VIRTUAL_KEY(0), *unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]);
+                    }
+                    retyped += 1;
+                    seen = wait_for_units(ch.len_utf16());
+                }
+                reading = seen != 0;
             }
             // 칸에서 확인하며 가는 동안에는 따로 쉬지 않는다 — 확인이 곧 속도 조절이다
             if !reading {
@@ -725,7 +779,7 @@ impl Desktop for WindowsDesktop {
         //   그래서 칸의 글에 친 글이 그대로 들어 있는지를 요원 안에서 견주어 참·거짓만 낸다.
         //   줄바꿈·탭이 섞인 글은 앱마다 다르게 담으므로(\r, \r\n, 칸 이동) 견주지 않는다
         let plain = !args.text.contains(['\n', '\r', '\t']);
-        let text_found = text_after.as_ref().filter(|_| plain && !args.text.is_empty()).map(|t| t.contains(args.text.as_str()));
+        let text_found = text_after.as_ref().filter(|_| plain && !args.text.is_empty() && !stopped_early).map(|t| t.contains(args.text.as_str()));
         Ok(json!({
             "sent": sent,
             "expected": expected,
@@ -738,6 +792,12 @@ impl Desktop for WindowsDesktop {
             // 둘 다 0 이면 칸을 읽을 수 없어 쉼에만 기댔다
             "paced": paced,
             "paceTimeouts": pace_timeouts,
+            // 들어오지 않은 것을 보고 다시 보낸 글자 수
+            "retyped": retyped,
+            // 예산(60초)이 차서 멈췄으면 true — typedChars 글자까지 쳤고 나머지는 치지 않았다. 이어서 치려면 나머지를 다시 보낸다
+            "stoppedEarly": stopped_early,
+            "typedChars": chars_typed,
+            "totalChars": total_chars,
             "lengthBefore": length_before,
             "lengthAfter": length_after,
             // true = 칸에 친 글이 그대로 있다. false = 없다(흘렀거나 바뀌었다). null = 견주지 못했다

@@ -210,12 +210,13 @@ fn session(config: &Config, lease: &Arc<Mutex<Lease>>, gesture: &Arc<Mutex<()>>,
                                 None => None,
                             };
                             let before = d.window_list();
+                            let sent_at = Instant::now();
                             let mut result = dispatch(d, &scenes, &op, a)?;
                             if let Some(until) = until {
                                 // 손짓은 이미 나갔다 — 기다림이 실패해도 그 사실을 결과에 싣고 간다
                                 result["until"] = ops::wait_for(d, until, Some(&before)).unwrap_or_else(|e| json!({ "met": false, "error": e.code, "message": e.message }));
                             }
-                            let mut after = ops::after(d, &mut scenes.lock().unwrap_or_else(|p| p.into_inner()), &opts, &before);
+                            let mut after = ops::after(d, &mut scenes.lock().unwrap_or_else(|p| p.into_inner()), &opts, &before, sent_at);
                             // 그림은 맨 위로 올린다(맥 쪽이 거기서 꺼내 붙인다)
                             if let Some(data) = after.as_object_mut().and_then(|m| m.remove("data")) {
                                 result["data"] = data;
