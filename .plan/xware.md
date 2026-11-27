@@ -319,7 +319,7 @@ UAC 창(`vmcli` 로 Yes) → 설치 → 크롬이 떠서 「Sign in to Chrome」
   | zip 한 바이트 변조 | `hash_mismatch`, 번들 그대로, 찌꺼기 없음 |
   | 다른 키로 서명한 피드 | `bad_signature`, 내려받지 않음 |
   | 쓸 수 없는 폴더 | 확인 단계에서 `blocked: not_writable`, 설치 거절 |
-- 앱: 시작 20초 뒤와 6시간마다 확인, 사이드바에 「새 버전」 카드, 설치는 사용자가 누를 때만. `xware-app --update-check|--update-install` 로 창 없이도 된다.
+- 앱: 시작 20초 뒤와 6시간마다 확인, 사이드바에 「새 버전」 카드, 설치는 사용자가 누를 때만. 화면에서 직접 확인: 0.1.0 앱이 20초 뒤 「새 버전 0.1.2 사용 가능 · 속도 개선」 카드를 띄웠고, [업데이트 설치]를 누르니 0.1.2 로 교체되어 다시 실행됐다. `xware-app --update-check|--update-install` 로 창 없이도 된다.
 - **허브**: 더 새 빌드만 묵은 허브를 내린다(빌드 시각 비교). 업데이트 전에 뜬 세션(옛 실행 파일)은 새 허브를 그대로 쓴다. 측정: 옛·새 클라이언트를 번갈아 불러도 허브 pid 가 바뀌지 않았다. 프로토콜 판(HUB_PROTOCOL)이 다르면 `xware_updated` 로 멈춘다(그 갈래는 재지 않았다).
 - **게스트 에이전트**: hello 에 빌드 지문을 싣고, `doctor` 가 번들의 것과 다르면 경고하고 `fix` 로 다시 설치한다. ⚠️ 지금 target 의 ARM64 exe 는 이 변경 전 빌드라 지문을 보내지 않아 경고가 계속 뜬다 — ARM64 를 다시 빌드해야 한다(사용자가 실행).
 - `scripts/release.sh [patch|minor] [--dry-run]`: 관문(.env.release·개인키·git 상태·키체인) → 빌드·서명 → (공증) → 설치 관문 → 피드 서명 → Supabase Storage API 로 zip·dmg·피드 순서로 올림. dry-run 으로 올리기 직전까지 확인했다. **실제 업로드는 하지 않았다** — 저장소 주소와 키가 이 Mac 에 없다(Side X 의 `.env.release` 는 다른 컴퓨터에 있다).
