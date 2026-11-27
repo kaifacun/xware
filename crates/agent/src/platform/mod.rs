@@ -121,7 +121,15 @@ pub fn desktop() -> Result<Box<dyn Desktop>, OpError> {
     Ok(Box::new(windows::WindowsDesktop::new()?))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+pub fn desktop() -> Result<Box<dyn Desktop>, OpError> {
+    Ok(Box::new(linux::LinuxDesktop::new()?))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn desktop() -> Result<Box<dyn Desktop>, OpError> {
     Err(OpError::new("unsupported_os", format!("xware-agent has no desktop backend for {} yet", std::env::consts::OS)))
 }

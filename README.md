@@ -6,7 +6,7 @@
 
 X Ware is an [MCP](https://modelcontextprotocol.io) server for macOS + VMware Fusion. An agent such as Claude Code calls its tools; a small program inside the guest turns them into real mouse and keyboard input.
 
-> **Status: early.** Windows guests work end to end, including UAC prompts, the sign-in screen after a reboot, OCR, recording and a status app. Linux guests are not done. Everything below says plainly what was measured and what was not. Code comments and the design notes in [`.plan/xware.md`](.plan/xware.md) are in Korean.
+> **Status: early.** Windows guests work end to end, including UAC prompts, the sign-in screen after a reboot, OCR, recording and a status app. Linux guests have only a first, partly measured backend. Everything below says plainly what was measured and what was not. Code comments and the design notes in [`.plan/xware.md`](.plan/xware.md) are in Korean.
 
 ## How it fits together
 
@@ -115,9 +115,9 @@ XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
 - The agent runs as a normal user. While a window running as administrator is in front, Windows silently drops the agent's mouse and keyboard input; the tools detect this and return `input_blocked`. Such windows can still be seen (screenshot, OCR) and driven by keyboard from outside with `vm_key`, but not by mouse.
 - `vm_key` / `vm_type` / `vm_login` send US-layout key codes. There is no mouse on that path.
 - Recording uses a hardware H.264 encoder only if the guest has one; a VMware guest we measured had none, so encoding was software and dropped frames at 8 fps under emulation.
-- Measured at 100% and 200% display scale, on one monitor, with one VM. Not measured: 125%/150%, several monitors, two VMs at once, macOS firewall on.
+- Measured at 100%, 125%, 150% and 200% display scale, on one monitor. Not measured: several monitors, two Fusion VMs at once, macOS firewall on.
 - `vmrun` takes passwords as command-line arguments and `vm_login` sends the password as individual key codes through `vmcli` arguments, so they are visible in `ps` on the Mac while a call runs.
-- Not implemented: Linux guests.
+- Linux guests: a first X11 backend exists (capture, mouse, keyboard including Unicode typing, window list and arrangement, launch) and was measured in a Docker container with Xvfb, not in an Ubuntu VM. It has no accessibility tree, OCR, clipboard or recording yet, no install path through `agent_install`, and does not work in a Wayland session. Build it with `cargo zigbuild --release --target aarch64-unknown-linux-musl -p xware-agent`.
 - The app bundle is not signed or notarized.
 
 ## License

@@ -126,6 +126,8 @@ fn register_claude() -> Value {
     let (Some(cli), Some(mcp)) = (claude_cli(), mcp_path()) else {
         return json!({ "error": "not_found", "message": "Claude Code CLI 또는 xware-mcp 를 찾을 수 없습니다. 아래 명령을 터미널에서 직접 실행하세요." });
     };
+    // 이미 등록되어 있으면 add 가 거절하므로(경로가 바뀐 「다시 등록」) 먼저 지운다 — 없어서 실패하는 것은 괜찮다
+    let _ = Command::new(&cli).args(["mcp", "remove", "--scope", "user", "xware"]).output();
     match Command::new(&cli).args(["mcp", "add", "--scope", "user", "xware", "--"]).arg(&mcp).output() {
         Ok(o) if o.status.success() => json!({ "registered": true }),
         Ok(o) => json!({ "error": "claude_failed", "message": format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string() }),

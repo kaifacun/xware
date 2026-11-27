@@ -260,15 +260,35 @@ UAC 창(`vmcli` 로 Yes) → 설치 → 크롬이 떠서 「Sign in to Chrome」
 - ⚠️ 메모장의 부드러운 스크롤은 0.12초 동안 값이 같아 보여 `settled: true` 로 답한 뒤에도 조금 더 움직인 적이 있다(위로 6눈금 → 1.0%, 기대는 0).
 - Fusion 메뉴 이름(`Install VMware Tools`, `Get Windows from Microsoft`, `Share with my Mac`)은 Fusion 실행 파일의 문자열에서, 내려받는 주소는 HTTP 200 으로 확인했다. 미설치 화면을 실제로 Fusion 이 없는 Mac 에서 본 것은 아니다 — 새 Mac 에 처음 설치할 때 다시 확인한다.
 
+### 2026-11-27 심야 — 남은 항목 측정
+| 항목 | 결과 |
+|---|---|
+| 스크롤 「멈춤」 판정 | 같은 값 두 번이 아니라 **350ms 동안 값이 그대로일 때만** `settled: true`(최대 2초). 메모장 6눈금 스크롤 4회 모두 `settled: true`, 호출 780~830ms. ⚠️ 같은 6눈금인데 이동량이 6.1% 와 10.8% 로 달랐다(메모장의 휠 가속으로 보이나 확인하지 않았다) |
+| `click` 결과의 `focused` | 추가. 클릭 뒤 `document "Text editor" chars 3482` 확인 |
+| 배경 움직임 판정 재측정 | 80ms 마다 다시 그리는 콘솔 스피너를 띄우고 다른 곳에 `press_key` — 간격 0.3·2·5·5초에서 안정 대기 **39·76·67·74ms**, 스피너 영역은 `ambient` 로 보고. (원래의 Chrome 반짝이 버튼으로 잰 것은 아니다) |
+| 배율 125% (LogPixels 120) | 계산기 7+8= → 15, 3.1초. UIA 중심 (330,501) vs OCR 「CE」 (330,505), 「MS」 (540,410) vs (539,409). `hover 777,333` → 커서 (777,333) |
+| 배율 150% (LogPixels 144) | 계산기 → 15, 3.0초. 「MS」 UIA (568,425) = OCR (568,425) |
+| 배율 바꾸는 법 | 이 게스트는 「사용자 지정 배율」(LogPixels) 상태라 설정 앱의 배율 목록이 잠겨 있었다 → 레지스트리 값 변경 + 재부팅으로 바꿨다. 끝나고 원래 값 192(200%)로 되돌렸다. 재부팅 → 로그인 → 에이전트 연결 26~27초, 세 번 모두 성공 |
+| 앱 버튼 | 번들 앱(`X Ware.app`)에서 직접 클릭: 키체인 저장(사용자 이름만 입력 → 토스트 + 키체인 항목 확인 후 그 항목은 지웠다), **Claude Code 등록**(`~/.claude.json` 에 사용자 범위로 등록됨 — 그대로 두었다). 「다시 등록」은 기존 항목을 지우고 추가하도록 고쳤다. 눌러 보지 않은 것: 스냅샷 만들기, 가상 머신 탭 버튼 |
+| ARM64 네이티브 빌드 | 같은 명령을 다시 시도했으나 권한 분류기가 다시 거절했다. 우회하지 않았다 |
+
+### 리눅스(X11) 에이전트 — 첫 판 (`crates/agent/src/platform/linux.rs`)
+- x11rb(순수 Rust)로 XGetImage 캡처, XTEST 입력, EWMH 창 목록·창 조작. `cargo zigbuild --release --target aarch64-unknown-linux-musl -p xware-agent` 로 정적 실행 파일 1.2MB.
+- **측정 환경은 Ubuntu VM 이 아니라 Docker 컨테이너(Debian, Xvfb 1280x800 + openbox)다.** 허브에는 시험용 `XWARE_TEST_ALLOW_LOOPBACK_AGENT=1` 로 붙였다(토큰 인증은 그대로).
+- 측정: 허브 연결(Windows 에이전트와 **동시에 두 대** 연결됨), `desktop_info`, `windows`, 전체 화면 캡처 3~14ms, 좌표 클릭, 드래그로 창 이동, `window_set` move·maximize, `launch`(xclock), 타이핑(영문 대소문자·기호 전체 일치 — 스크린샷으로 확인, 한글·✓ 는 코드포인트가 맞게 도착했으나 컨테이너에 글꼴이 없어 네모로 보임), 단축키(Ctrl+A, End), 동작 후 화면 변화 감지.
+- 타이핑에서 찾은 결함: 빈 키코드에 글자를 한 칸만 매핑하면 X 가 대문자를 소문자로 낸다 → 두 칸에 같은 글자를 매핑.
+- **없는 것**: 접근성 트리(AT-SPI) — 그래서 `scene` 은 타깃을 내지 못한다. OCR, 클립보드, 녹화, 스크롤 위치 측정, 입력란 읽어 확인(`textFound`), `agent_install`(Linux 게스트 설치 경로), `doctor` 의 Linux 분기, Wayland 세션(X11 세션에서만 동작).
+- ⚠️ 실제 Ubuntu 데스크톱(GNOME, Xorg 세션) VM 에서는 **돌려 보지 않았다.**
+- 남긴 것: Docker 이미지 `xware-linux-test` 와 멈춘 컨테이너 `xware-linux`(지워도 된다). Docker Desktop 은 이 시험을 위해 켰고 그대로 켜져 있다.
+
 ## 아직 안 된 것
 
 | 항목 | 상태 |
 |---|---|
 | ARM64 네이티브 에이전트 | `aarch64-pc-windows-gnullvm` 타깃과 llvm-mingw(`~/.cache/xware-toolchain/`)는 준비했으나, 내려받은 툴체인으로 빌드하는 명령이 Claude Code 권한 분류기에 거절되어 실행하지 못했다. 사용자가 직접 실행: `PATH="$HOME/.cache/xware-toolchain/llvm-mingw-20261117-ucrt-macos-universal/bin:$PATH" CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER=aarch64-w64-mingw32-clang cargo build --release --target aarch64-pc-windows-gnullvm -p xware-agent` |
 | 관리자 권한 창의 마우스 조작 | 불가(위). 에이전트를 관리자 권한으로 올리는 설정은 이전에 권한 분류기가 거절했고 우회하지 않았다. 키보드는 `vm_key` 로 가능 |
-| Linux(Ubuntu) 에이전트 | `Desktop` trait 구현이 없다. 테스트할 Linux VM 도 없다 |
-| VM 2대 동시 · 다중 모니터 | 측정하지 않았다(DXGI 는 모니터 1대일 때만 사용, 그 외 GDI) |
-| 배율 125%·150% | 측정하지 않았다 |
+| Linux(Ubuntu) 에이전트 | X11 첫 판을 Docker 에서 측정했다(위). 실제 Ubuntu VM 에서는 미검증. AT-SPI·OCR·클립보드·녹화·설치 경로 없음 |
+| 다중 모니터 | 측정하지 않았다(DXGI 는 모니터 1대일 때만 사용, 그 외 GDI). 에이전트 2대 동시 연결은 Windows VM + Linux 컨테이너로 확인했으나 Fusion VM 2대로 잰 것은 아니다 |
 | macOS 방화벽이 켜진 환경 | 측정하지 않았다 |
 
 ## 게스트 상태 (2026-11-27 20:50 기준)

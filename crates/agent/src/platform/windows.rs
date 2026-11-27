@@ -703,6 +703,7 @@ impl Desktop for WindowsDesktop {
             "expected": 1 + 2 * count as u32,
             // 누르기 직전에 커서가 **실제로** 있던 자리. 요청한 점과 다르면 좌표 공간이 어긋난 것이다
             "cursor": landed,
+            "focused": focus_brief(),
             "foregroundChanged": before != after,
             "foreground": foreground_json(),
         }))
@@ -730,17 +731,24 @@ impl Desktop for WindowsDesktop {
         let mut out = json!({ "sent": sent, "cursor": landed });
         match (owner, before) {
             (Some((p, role, name)), Some(before)) => {
-                // 부드럽게 구르는 앱이 있다: 위치가 두 번 잇달아 같아질 때까지(길어도 0.6초) 본다
+                // ★ 「같은 값 두 번」은 멎음의 증명이 아니다 — 부드러운 스크롤은 보간 도중에도 잠깐 같은 값을 낸다
+                //   (실측: 0.12초 같은 값 뒤에 더 움직였다). 값이 SCROLL_QUIET 동안 그대로일 때만 멎었다고 한다
+                const SCROLL_QUIET: Duration = Duration::from_millis(350);
+                const SCROLL_MAX: Duration = Duration::from_millis(2000);
+                let watch = Instant::now();
                 let mut after = scroll_pos(&p);
+                let mut same_since = Instant::now();
                 let mut settled = false;
-                for _ in 0..10 {
-                    std::thread::sleep(Duration::from_millis(60));
+                while watch.elapsed() < SCROLL_MAX {
+                    std::thread::sleep(Duration::from_millis(30));
                     let now = scroll_pos(&p);
-                    if now == after {
+                    if now != after {
+                        after = now;
+                        same_since = Instant::now();
+                    } else if same_since.elapsed() >= SCROLL_QUIET {
                         settled = true;
                         break;
                     }
-                    after = now;
                 }
                 let moved = after != before;
                 out["owner"] = json!({ "kind": "container", "role": role, "name": name, "before": { "verticalPercent": before.0, "horizontalPercent": before.1 }, "after": { "verticalPercent": after.0, "horizontalPercent": after.1 }, "moved": moved });

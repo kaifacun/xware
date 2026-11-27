@@ -110,7 +110,10 @@ fn read_line(reader: &mut impl BufRead) -> Option<String> {
 fn serve_agent(stream: TcpStream, links: Links) {
     let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let Ok(peer_ip) = stream.peer_addr().map(|a| a.ip()) else { return };
-    if !from_vm_network(peer_ip) {
+    // 시험 이음새: `XWARE_TEST_ALLOW_LOOPBACK_AGENT=1` 이면 이 Mac 자신에서 온 연결도 받는다(Docker 안의 리눅스 에이전트를 재려는 것).
+    // 토큰 증명은 그대로 거친다. 평소에는 꺼져 있다
+    let loopback_ok = peer_ip.is_loopback() && std::env::var("XWARE_TEST_ALLOW_LOOPBACK_AGENT").as_deref() == Ok("1");
+    if !from_vm_network(peer_ip) && !loopback_ok {
         log(&format!("refused peer={peer} reason=not_from_a_vm_network"));
         return;
     }
