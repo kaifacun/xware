@@ -35,14 +35,21 @@ pub struct Motion {
     cells: std::collections::HashMap<(i32, i32), Cell>,
 }
 struct Cell {
-    first: std::time::Instant,
+    /// 바뀐 때들(가장 최근 것까지, 많아도 HITS 개)
+    hits: std::collections::VecDeque<std::time::Instant>,
     last: std::time::Instant,
-    count: u32,
 }
+const HITS: usize = 32;
 const CELL: i32 = 64;
-/// 이만큼 이어서, 이만큼 여러 번 바뀐 칸은 배경 움직임이다
+/// 배경 움직임 = 손짓 **직전까지** 줄곧 바뀌고 있던 칸: 손짓 전 AMBIENT_WINDOW 안에 AMBIENT_COUNT 번 넘게,
+/// AMBIENT_SPAN 넘게 걸쳐 바뀌었고, 마지막으로 바뀐 것이 손짓 전 AMBIENT_RECENT 안이다.
+/// ★ 처음에는 「언젠가 여러 번 바뀐 적이 있는 칸」으로 판정했다가 베였다(실측): 앞선 스크롤이 움직인 영역이
+///   8초 동안 배경으로 남아, 2.5초 뒤의 다음 스크롤이 실제로 5.9% 굴렀는데도 `screenChanged: false` 로 나갔다.
+///   앞선 손짓이 남긴 한바탕의 변화는 손짓 직전에 이미 멎어 있으므로 배경이 아니다
+const AMBIENT_WINDOW_MS: u128 = 1500;
 const AMBIENT_SPAN_MS: u128 = 450;
-const AMBIENT_COUNT: u32 = 3;
+const AMBIENT_RECENT_MS: u128 = 450;
+const AMBIENT_COUNT: usize = 3;
 /// 이만큼 조용했던 칸은 잊는다(움직임이 멎었으면 다시 보통 칸이다)
 // 쉬는 동안에는 250ms 마다만 장을 받으므로(눈 스레드) 내력이 성기다 — 짧게 잊으면 반짝임의 칸들이
 // 손짓마다 "처음 보는 칸" 이 되어 다시 0.5초씩 기다린다(실측: 5초 간격 손짓에서 471~576ms)
@@ -65,9 +72,14 @@ impl Motion {
         self.cells.retain(|_, c| now.duration_since(c.last).as_millis() < FORGET_MS);
         for r in rects.iter().filter(|r| r.w > 0 && r.h > 0) {
             for key in Self::cells_of(r) {
-                let c = self.cells.entry(key).or_insert(Cell { first: now, last: now, count: 0 });
+                let c = self.cells.entry(key).or_insert(Cell { hits: std::collections::VecDeque::new(), last: now });
                 c.last = now;
-                c.count += 1;
+                if c.hits.back() != Some(&now) {
+                    if c.hits.len() == HITS {
+                        c.hits.pop_front();
+                    }
+                    c.hits.push_back(now);
+                }
             }
         }
     }
@@ -75,7 +87,11 @@ impl Motion {
     /// ★ `since`(손짓을 보낸 때) **전부터** 줄곧 움직이던 칸만 배경 움직임이다. 손짓이 일으킨 긴 변화(설치 막대)는
     ///   지켜보는 도중에 배경으로 바뀌지 않는다 — 그러면 아직 움직이는데 "멎었다" 고 답하게 된다
     fn is_ambient(c: &Cell, since: std::time::Instant) -> bool {
-        c.first < since && c.count >= AMBIENT_COUNT && c.last.duration_since(c.first).as_millis() >= AMBIENT_SPAN_MS
+        let before: Vec<&std::time::Instant> = c.hits.iter().filter(|t| **t < since && since.duration_since(**t).as_millis() <= AMBIENT_WINDOW_MS).collect();
+        match (before.first(), before.last()) {
+            (Some(first), Some(last)) => before.len() >= AMBIENT_COUNT && last.duration_since(**first).as_millis() >= AMBIENT_SPAN_MS && since.duration_since(**last).as_millis() <= AMBIENT_RECENT_MS,
+            _ => false,
+        }
     }
 
     /// `since` 뒤로 바뀐 칸들을 (참으로 바뀐 곳, 줄곧 움직이는 곳, 참으로 바뀐 마지막 때) 로 가른다
@@ -369,6 +385,26 @@ mod tests {
         assert!(real.iter().any(|r| r.y >= 896), "the progress bar the gesture started stays real: {real:?}");
         // 아직 움직이는 것이 있으므로 "참으로 바뀐 마지막 때" 는 막대의 마지막 때다
         assert_eq!(last_real, Some(gesture + Duration::from_millis(40 + 11 * 60)));
+    }
+
+    #[test]
+    fn what_an_earlier_gesture_moved_is_not_ambient_for_the_next_one() {
+        use std::time::{Duration, Instant};
+        let mut m = Motion::default();
+        let t0 = Instant::now();
+        let document = Rect { x: 0, y: 128, w: 640, h: 640 };
+        // 첫 스크롤: 부드럽게 0.6초 동안 움직이고 멎는다
+        for i in 0..10 {
+            m.feed(&[document], t0 + Duration::from_millis(i * 60));
+        }
+        // 2.5초 뒤의 둘째 스크롤이 같은 곳을 움직인다
+        let second = t0 + Duration::from_millis(3100);
+        for i in 0..6 {
+            m.feed(&[document], second + Duration::from_millis(30 + i * 60));
+        }
+        let (real, ambient, _) = m.split(second);
+        assert!(ambient.is_empty(), "the document stopped moving long before the second gesture: {ambient:?}");
+        assert!(!real.is_empty(), "the second scroll is a real change");
     }
 
     #[test]

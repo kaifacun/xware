@@ -408,6 +408,46 @@ impl FieldReader {
     }
 }
 
+/// 지금 초점이 있는 것을 짧게: 역할·이름·글을 받는가·든 글자 수(비밀번호 칸은 수를 내지 않는다).
+/// 손짓 결과에 실어, 친 글쇠가 **어디로 갔는지**를 따로 묻지 않아도 알게 한다
+fn focus_brief() -> Value {
+    let Ok(automation) = uia() else { return Value::Null };
+    unsafe {
+        let Ok(el) = automation.GetFocusedElement() else { return Value::Null };
+        let role = role_name(el.CurrentControlType().map(|c| c.0).unwrap_or(0));
+        let password = el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+        let editable = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok().and_then(|p| p.CurrentIsReadOnly().ok()).map(|ro| !ro.as_bool()).unwrap_or(false) || matches!(role, "edit" | "document");
+        let chars = if password { None } else { FieldReader::focused(&automation).and_then(|f| f.len()) };
+        json!({ "role": role, "name": bstr(el.CurrentName()), "editable": editable, "password": password, "chars": chars })
+    }
+}
+
+/// 그 점에서 굴릴 수 있는 상자: 그 점의 요소에서 위로 올라가며 스크롤 위치를 드러내는 첫 조상
+fn scroll_owner(x: i32, y: i32) -> Option<(IUIAutomationScrollPattern, &'static str, String)> {
+    let automation = uia().ok()?;
+    unsafe {
+        let walker = automation.ControlViewWalker().ok()?;
+        let mut el = automation.ElementFromPoint(POINT { x, y }).ok();
+        for _ in 0..14 {
+            let e = el?;
+            if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) {
+                let can = p.CurrentVerticallyScrollable().map(|b| b.as_bool()).unwrap_or(false) || p.CurrentHorizontallyScrollable().map(|b| b.as_bool()).unwrap_or(false);
+                if can {
+                    return Some((p, role_name(e.CurrentControlType().map(|c| c.0).unwrap_or(0)), bstr(e.CurrentName())));
+                }
+            }
+            el = walker.GetParentElement(&e).ok();
+        }
+    }
+    None
+}
+
+/// (세로 %, 가로 %). 그 방향으로 굴릴 수 없으면 None (UIA 는 -1 을 낸다)
+fn scroll_pos(p: &IUIAutomationScrollPattern) -> (Option<f64>, Option<f64>) {
+    let fix = |v: windows::core::Result<f64>| v.ok().filter(|v| *v >= 0.0).map(|v| (v * 10.0).round() / 10.0);
+    unsafe { (fix(p.CurrentVerticalScrollPercent()), fix(p.CurrentHorizontalScrollPercent())) }
+}
+
 fn bstr(r: windows::core::Result<BSTR>) -> String {
     r.map(|b| b.to_string()).unwrap_or_default()
 }
@@ -675,6 +715,9 @@ impl Desktop for WindowsDesktop {
         let mut sent = aim(args.x, args.y)?;
         std::thread::sleep(Duration::from_millis(30));
         let landed = cursor();
+        // 굴리기 전에 그 점의 스크롤 상자와 위치를 잰다 — 「보냈다」가 아니라 「무엇이 얼마나 굴렀는가」를 답하려는 것
+        let owner = scroll_owner(args.x, args.y);
+        let before = owner.as_ref().map(|(p, _, _)| scroll_pos(p));
         // 눈금 하나씩 보낸다 — 한 번에 큰 값을 받지 않는 앱이 있다
         for _ in 0..args.dy.unsigned_abs().min(100) {
             sent += send(&[mouse_input(MOUSEEVENTF_WHEEL, 0, 0, -args.dy.signum() * WHEEL_DELTA as i32)]);
@@ -684,8 +727,40 @@ impl Desktop for WindowsDesktop {
             sent += send(&[mouse_input(MOUSEEVENTF_HWHEEL, 0, 0, args.dx.signum() * WHEEL_DELTA as i32)]);
             std::thread::sleep(Duration::from_millis(8));
         }
-        // ⚠️ 무엇이 얼마나 굴렀는지는 게스트 에이전트가 알지 못한다 — 화면을 보아 확인한다
-        Ok(json!({ "sent": sent, "cursor": landed, "moved": "not measured: take a screenshot or observe to see what scrolled" }))
+        let mut out = json!({ "sent": sent, "cursor": landed });
+        match (owner, before) {
+            (Some((p, role, name)), Some(before)) => {
+                // 부드럽게 구르는 앱이 있다: 위치가 두 번 잇달아 같아질 때까지(길어도 0.6초) 본다
+                let mut after = scroll_pos(&p);
+                let mut settled = false;
+                for _ in 0..10 {
+                    std::thread::sleep(Duration::from_millis(60));
+                    let now = scroll_pos(&p);
+                    if now == after {
+                        settled = true;
+                        break;
+                    }
+                    after = now;
+                }
+                let moved = after != before;
+                out["owner"] = json!({ "kind": "container", "role": role, "name": name, "before": { "verticalPercent": before.0, "horizontalPercent": before.1 }, "after": { "verticalPercent": after.0, "horizontalPercent": after.1 }, "moved": moved });
+                out["scrolled"] = if moved { "container" } else { "none" }.into();
+                out["settled"] = settled.into();
+                if !settled {
+                    out["note"] = "The position was still changing when measured, so after is a value in flight.".into();
+                } else if !moved {
+                    let end = |v: Option<f64>, d: i32| matches!(v, Some(p) if (d > 0 && p >= 99.9) || (d < 0 && p <= 0.1));
+                    out["note"] = if end(after.0, args.dy) || end(after.1, args.dx) { "Nothing moved because this container is already at that end." } else { "The container under the pointer did not move. Something else may have taken the wheel (a nested or outer scroller): check after.screenChanged." }.into();
+                }
+            }
+            _ => {
+                // ★ 못 잰 것은 안 움직인 것과 다르다
+                out["owner"] = json!({ "kind": "unknown", "reason": "Nothing at that point exposes a scroll position through accessibility (custom-drawn content, or a window of a higher-privilege process)." });
+                out["scrolled"] = "unknown".into();
+                out["note"] = "What scrolled was not measured, which is different from nothing scrolling: read after.screenChanged and after.changed in this result, or look at the screen, before rolling the same spot again.".into();
+            }
+        }
+        Ok(out)
     }
 
     fn drag(&self, args: DragArgs) -> OpResult {
@@ -719,6 +794,8 @@ impl Desktop for WindowsDesktop {
             "pressHeldMs": press_held_ms,
             // released = OS 가 단추가 올라왔다고 답했다. unconfirmed = 뗌을 보냈으나 아직 눌린 것으로 읽힌다
             "cleanup": cleanup,
+            // 놓은 곳이 그것을 **받았는지**는 재지 못한다 — after.changed 와 화면이 말한다
+            "accepted": "not measured: the release was sent at droppedAt; whether the target took the drop shows in after.changed or on screen",
             "elapsedMs": started.elapsed().as_millis() as u64,
             "foreground": foreground_json(),
         }))
@@ -891,7 +968,8 @@ impl Desktop for WindowsDesktop {
             }
         }
         std::thread::sleep(Duration::from_millis(40));
-        Ok(json!({ "sent": sent, "expected": 2 * count, "foreground": foreground_json() }))
+        // 글쇠가 간 자리를 함께 싣는다 — 따로 묻게 두면 묻지 않고, 엉뚱한 칸에 들어간 것이 드러나지 않는다
+        Ok(json!({ "sent": sent, "expected": 2 * count, "focused": focus_brief(), "foreground": foreground_json() }))
     }
 
     fn window_set(&self, args: WindowSetArgs) -> OpResult {

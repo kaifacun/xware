@@ -249,6 +249,17 @@ UAC 창(`vmcli` 로 Yes) → 설치 → 크롬이 떠서 「Sign in to Chrome」
 | `vmrun start … gui` | Fusion 앱이 꺼져 있을 때도 켜져 있을 때도 "The operation is not supported". 원인 모름. `nogui` 로 대체 |
 - Homebrew 에 `vmware-fusion` cask 는 없다(확인). 안내에서 뺐다. Fusion 에는 한국어 UI 가 없어 앱의 메뉴 안내는 영문 메뉴 이름을 쓴다.
 
+### 동작이 「무엇이 받았는지」까지 답하게 (같은 날 밤, SideX 세션의 지적)
+| 동작 | 이전 | 지금 (측정) |
+|---|---|---|
+| `scroll` | 보낸 눈금 수만 | 포인터 아래에서 UIA 스크롤 위치를 드러내는 첫 조상을 찾아 전·후 위치(%)를 잰다. `scrolled`: `container` / `none` / `unknown`. 메모장 400줄 문서: 아래 5눈금 → 0 → 5.3%, 맨 위에서 위로 → `none` + 「이미 그 끝」, 작업 표시줄 → `unknown`(잴 수 없음 ≠ 안 움직임). 위치가 아직 변하는 중이면 `settled: false` |
+| `press_key` | 보낸 수와 활성 창 | `focused`(역할·이름·편집 가능·글자 수)를 함께 싣는다. Ctrl+V 뒤 `document "Text editor" chars 3482` 확인 |
+| `drag` | 버튼이 올라왔는지(`cleanup`) | `accepted: not measured…` 를 명시한다. 놓은 곳이 받았는지는 **재지 못한다**(화면 변화로 판단). 도구 설명에 「중단된 드래그는 부분 적용될 수 있다」를 적었다 |
+- ★ 그 과정에서 찾은 결함: **앞선 동작이 움직인 영역이 8초 동안 「배경 움직임」으로 남아**, 다음 스크롤이 실제로 5.9% 굴렀는데 `screenChanged: false` 로 보고됐다. 「언젠가 여러 번 바뀐 칸」이 아니라 「동작 **직전까지** 계속 바뀌던 칸」(직전 1.5초 안에 3회 이상, 0.45초 이상에 걸쳐, 마지막 변화가 0.45초 이내)으로 판정을 바꿨다. 2.5초·0.2초 간격의 연속 스크롤 4회 모두 `screenChanged: true`. 단위 테스트 추가.
+  ⚠️ Chrome 의 반짝이는 버튼 때문에 화면이 안정되지 않던 문제(원래 이 판정을 만든 이유)가 새 판정에서도 0.14초대로 유지되는지는 **다시 재지 않았다**(Chrome 창을 건드리지 않았다). 단위 테스트의 같은 시나리오는 통과한다.
+- ⚠️ 메모장의 부드러운 스크롤은 0.12초 동안 값이 같아 보여 `settled: true` 로 답한 뒤에도 조금 더 움직인 적이 있다(위로 6눈금 → 1.0%, 기대는 0).
+- Fusion 메뉴 이름(`Install VMware Tools`, `Get Windows from Microsoft`, `Share with my Mac`)은 Fusion 실행 파일의 문자열에서, 내려받는 주소는 HTTP 200 으로 확인했다. 미설치 화면을 실제로 Fusion 이 없는 Mac 에서 본 것은 아니다 — 새 Mac 에 처음 설치할 때 다시 확인한다.
+
 ## 아직 안 된 것
 
 | 항목 | 상태 |
