@@ -19,6 +19,8 @@ pub struct Server {
     pub session: String,
     /// 허브로 가는 연결 하나 — 어느 VM 의 게스트 에이전트이든 이 줄로 간다
     hub: Option<Hub>,
+    /// 이 Mac 이 만든 scene(글자 읽기로 번호를 붙인 것): VM → (scene 번호, 번호별 화면 좌표). 게스트 에이전트가 scene 을 못 내는 게스트(Linux)에서 쓴다
+    pub host_scenes: std::collections::HashMap<String, (u64, Vec<(i64, i64)>)>,
 }
 
 impl Server {
@@ -70,10 +72,35 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("hub") {
         xware_host::hub::serve();
     }
+    //#region `xware-mcp ocr <그림 파일> [횟수]` — 호스트 글자 읽기를 그림 파일로 재어 본다. `--json <파일> <너비> <높이> <언어,…>` 는 서버가 제 자식으로 부르는 꼴이다
+    if std::env::args().nth(1).as_deref() == Some("ocr") {
+        let a: Vec<String> = std::env::args().skip(2).collect();
+        if a.first().map(|s| s.as_str()) == Some("--json") {
+            let bytes = std::fs::read(a.get(1).cloned().unwrap_or_default()).unwrap_or_default();
+            let (w, h) = (a.get(2).and_then(|v| v.parse().ok()).unwrap_or(1.0), a.get(3).and_then(|v| v.parse().ok()).unwrap_or(1.0));
+            let langs: Vec<&str> = a.get(4).map(|l| l.split(',').collect()).unwrap_or_else(|| vec!["ko-KR", "en-US"]);
+            match xware_host::ocr::read(&bytes, w, h, &langs) {
+                Ok(lines) => println!("{}", json!({ "lines": lines.iter().map(|l| json!([l.text, l.rect.0, l.rect.1, l.rect.2, l.rect.3, l.confidence])).collect::<Vec<_>>() })),
+                Err(e) => println!("{}", json!({ "error": e.code, "message": e.message })),
+            }
+            return;
+        }
+        let bytes = std::fs::read(a.first().cloned().unwrap_or_default()).unwrap_or_default();
+        let times: usize = a.get(1).and_then(|n| n.parse().ok()).unwrap_or(1);
+        for i in 0..times {
+            let t = std::time::Instant::now();
+            match xware_host::ocr::read(&bytes, 1.0, 1.0, &["ko-KR", "en-US"]) {
+                Ok(lines) => println!("{i}: {} lines in {} ms; first: {:?}", lines.len(), t.elapsed().as_millis(), lines.first().map(|l| l.text.clone())),
+                Err(e) => println!("{i}: {}: {} ({} ms)", e.code, e.message, t.elapsed().as_millis()),
+            }
+        }
+        return;
+    }
+    //#endregion
     //#region `xware-mcp doctor [--fix] [--json] [--vm <이름>]` — 사람이 터미널에서 돌리는 점검
     if std::env::args().nth(1).as_deref() == Some("doctor") {
         let flags: Vec<String> = std::env::args().skip(2).collect();
-        let mut server = Server { session: session_name(), hub: None };
+        let mut server = Server { session: session_name(), hub: None, host_scenes: Default::default() };
         // `--vm <이름 또는 .vmx 경로>`: 라이브러리에 VM 이 여럿일 때
         let mut args = json!({ "fix": flags.iter().any(|f| f == "--fix") });
         if let Some(vm) = flags.iter().position(|f| f == "--vm").and_then(|i| flags.get(i + 1)) {
@@ -125,7 +152,7 @@ fn main() {
             None => json!({}),
         };
         let image_out = argv.iter().position(|a| a == "--image").and_then(|i| argv.get(i + 1));
-        let mut server = Server { session: session_name(), hub: None };
+        let mut server = Server { session: session_name(), hub: None, host_scenes: Default::default() };
         let started = std::time::Instant::now();
         match tools::call(&mut server, name, args) {
             Ok(out) => {
@@ -146,7 +173,7 @@ fn main() {
         return;
     }
     //#endregion
-    let mut server = Server { session: session_name(), hub: None };
+    let mut server = Server { session: session_name(), hub: None, host_scenes: Default::default() };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {

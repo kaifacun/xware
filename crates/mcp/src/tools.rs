@@ -29,7 +29,7 @@ A gesture result tells you what was sent and what changed on screen, not what th
 The guest has one mouse and one keyboard. If another session is driving, a gesture fails with desktop_busy and names that session; looking is always allowed. Call release when you finish so others need not wait out the idle time. \
 agent_install plants or updates that agent through vmrun; desktop tools fail with agent_not_installed or agent_not_connected until it has called in. When a window exposes nothing to scene (games, custom-drawn apps), use scene with ocr true or read_text: the visible text comes back with exact coordinates. clipboard_set then ctrl+v pastes long text at once; ctrl+c then clipboard_get reads a selection exactly. launch opens a program, document or URL directly; file_put and file_get move files; record_start records the screen. \
 THE SECURE DESKTOP: a UAC consent prompt, the lock screen and the sign-in screen are outside the agent: it can neither see nor click them, and a gesture that raises one reports that the screen could not be captured. screenshot then returns a picture taken from outside the VM instead. Look at it, then answer with vm_key (alt+y for Yes, alt+n for No on a UAC prompt; there is no mouse there), or vm_login at the sign-in screen after a reboot. Never answer a prompt you have not looked at. \
-LINUX GUESTS (GNOME on Wayland, ARM64) have an agent with hands but no eyes: click, hover, scroll, drag, type_text, press_key and launch work, screenshot is taken from the Mac (about 0.3 s, whole screen, full size), and a gesture result cannot say what changed (after.watched false), so look with screenshot after acting. scene, observe, windows, window_set, read_text, clipboard and recording are not available there: work from the picture and click by coordinates. Its agent is installed by typing one command into a terminal (agent_install with desktopShowing true once you have seen the desktop), and vm_login types the stored password when you have seen the sign-in screen (atSignInScreen true). Other guest systems have no agent. \
+LINUX GUESTS (GNOME on Wayland, ARM64): click, hover, scroll, drag, type_text, press_key and launch work as on Windows, and screenshot comes from the agent (fast) with the Mac as a fallback. There is no accessibility tree there, so scene and read_text work differently: X Ware takes a picture of the guest screen and reads its text on the Mac (OCR, Korean and English, about half a second; the very first use after an install or update can take 15 to 20 seconds). scene returns every visible line of text as a numbered target with exact screen coordinates, and click with target and scene presses it, so prefer that to estimating positions from a picture. Things without text (icons, image-only buttons, empty fields) are not in a scene: locate those in a screenshot. windows, window_set, observe, clipboard and recording are not available on Linux. Its agent is installed by typing one command into a terminal (agent_install with desktopShowing true once you have seen the desktop), vm_login types the stored password when you have seen the sign-in screen (atSignInScreen true), and vm_suspend is refused because that guest does not come back from a suspend. Other guest systems have no agent. \
 Snapshots are the safety net: snapshot_create before installing or reconfiguring, snapshot_revert to go back. A revert discards everything in the guest since that snapshot, for everyone using that VM, and cannot be undone.";
 
 //#region 인자 스키마 조각
@@ -249,13 +249,21 @@ fn sips_size(path: &str) -> Option<(u32, u32)> {
     Some((grab("pixelWidth:")?, grab("pixelHeight:")?))
 }
 
-pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
+pub fn call(server: &mut Server, name: &str, mut args: Value) -> Res<Output> {
     const POWER: Duration = Duration::from_secs(180);
     const SNAPSHOT: Duration = Duration::from_secs(300);
     match name {
         //#region 게스트 에이전트로 가는 것
         "desktop_info" | "windows" | "screenshot" | "observe" | "scene" | "wait_for" | "agent_bench" | "read_text" | "clipboard_get" | "clipboard_set" | "launch" | "file_list" | "record_start" | "record_stop" | "record_status" | "focus" | "click" | "hover" | "scroll" | "drag" | "type_text" | "press_key" | "window_set" | "sessions" | "release" => {
             let vm = resolve(&args)?;
+            //#region Linux 게스트의 눈 — 게스트 안에는 글자 읽기도 접근성 나무도 없다. 화면을 받아 이 Mac 에서 글자를 읽고 번호를 붙인다
+            if fusion::is_linux_guest(&vm.vmx) {
+                if name == "read_text" || name == "scene" {
+                    return linux_eyes(server, name, &vm, &args);
+                }
+                resolve_host_targets(server, &vm.vmx, &mut args)?;
+            }
+            //#endregion
             let op = match name {
                 "desktop_info" => "info",
                 "agent_bench" => "bench",
@@ -1300,6 +1308,153 @@ fn install(server: &mut Server, args: &Value) -> Res<Output> {
         "steps": steps.into_inner(),
         "note": if connected { Value::Null } else { "The agent was started but had not called in after 10 s. Read C:\\xware\\agent.log in the guest, or try desktop_info in a few seconds.".into() },
     }))
+}
+//#endregion
+
+//#region 리눅스 게스트의 눈 — 화면의 글자를 이 Mac 에서 읽어(Vision) 자리와 함께 낸다
+/// 화면(또는 그 한 구역)을 받아 온다: (base64 그림, 그림 크기, 그 그림이 덮는 화면 구역, 누가 찍었나)
+fn linux_frame(server: &mut Server, vm: &fusion::Vm, region: Option<&Value>) -> Res<(String, (f64, f64), (f64, f64, f64, f64), &'static str)> {
+    let mut a = json!({ "quality": 92, "maxWidth": 8000 });
+    if let Some(r) = region {
+        a["region"] = r.clone();
+    }
+    match server.agent_call(&vm.vmx, "screenshot", a) {
+        Ok(r) => {
+            let data = r["data"].as_str().unwrap_or_default().to_string();
+            let f = |v: &Value| v.as_f64().unwrap_or(0.0);
+            Ok((data, (f(&r["image"]["w"]), f(&r["image"]["h"])), (f(&r["region"]["x"]), f(&r["region"]["y"]), f(&r["region"]["w"]), f(&r["region"]["h"])), "guest agent"))
+        }
+        // 에이전트가 못 찍으면 호스트에서 찍는다(전체 화면, 제 크기)
+        Err(e) if matches!(e.code.as_str(), "capture_failed" | "agent_not_connected" | "agent_not_installed") => {
+            let out = host_shot(&vm.vmx, 8000)?;
+            let (_, data) = out.image.ok_or_else(|| Fail::new("capture_failed", "The host capture returned no picture."))?;
+            let f = |v: &Value| v.as_f64().unwrap_or(0.0);
+            let (w, h) = (f(&out.result["image"]["w"]), f(&out.result["image"]["h"]));
+            Ok((data, (w, h), (0.0, 0.0, f(&out.result["screen"]["w"]).max(w), f(&out.result["screen"]["h"]).max(h)), "host"))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// 글자 읽기를 새 프로세스에서 한다(`xware-mcp ocr --json …`). 그림은 임시 파일로 넘기고 곧 지운다
+fn ocr_in_child(data_base64: &str, w: f64, h: f64, languages: &[&str]) -> Res<Vec<xware_host::ocr::Line>> {
+    let fail = |m: String| Fail::new("ocr_failed", m);
+    let bytes = base64_decode(data_base64).ok_or_else(|| fail("the picture could not be decoded".into()))?;
+    let path = std::env::temp_dir().join(format!("xware-ocr-{}-{}.img", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+    std::fs::write(&path, bytes).map_err(|e| fail(e.to_string()))?;
+    let exe = std::env::current_exe().map_err(|e| fail(e.to_string()))?;
+    let out = std::process::Command::new(exe).args(["ocr", "--json", &path.to_string_lossy(), &w.to_string(), &h.to_string(), &languages.join(",")]).output();
+    let _ = std::fs::remove_file(&path);
+    let out = out.map_err(|e| fail(e.to_string()))?;
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| fail(format!("the helper process gave no answer: {e}")))?;
+    if let Some(code) = v["error"].as_str() {
+        return Err(Fail::new(code, v["message"].as_str().unwrap_or("").to_string()));
+    }
+    Ok(v["lines"].as_array().map(|a| a.iter().map(|r| xware_host::ocr::Line { text: r[0].as_str().unwrap_or("").to_string(), rect: (r[1].as_f64().unwrap_or(0.0), r[2].as_f64().unwrap_or(0.0), r[3].as_f64().unwrap_or(0.0), r[4].as_f64().unwrap_or(0.0)), confidence: r[5].as_f64().unwrap_or(0.0) as f32 }).collect()).unwrap_or_default())
+}
+
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u8);
+    for b in text.bytes().filter(|b| !b.is_ascii_whitespace() && *b != b'=') {
+        let v = T.iter().position(|t| *t == b)? as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// Linux 게스트의 read_text 와 scene: 화면의 글줄을 읽어 화면 좌표와 함께 낸다. scene 은 번호를 붙여 기억해 두고, click 의 target 이 그 번호를 쓴다
+fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) -> Res<Output> {
+    let started = std::time::Instant::now();
+    let (data, (iw, ih), (rx, ry, rw, rh), source) = linux_frame(server, vm, args.get("region").filter(|r| r.is_object()))?;
+    if iw < 2.0 || ih < 2.0 {
+        return Err(Fail::new("capture_failed", "The screen picture is empty (the guest display may be off or locked)."));
+    }
+    let language = args.get("language").and_then(|v| v.as_str());
+    // 언어는 늘 「한국어, 영어」 한 가지 구성으로 읽는다(한국어 모델이 라틴 글자도 읽는다).
+    //   실측(2026-11-28): 구성을 바꾸면(en-US 만, 또는 en-US 를 앞에) Vision 이 오류를 냈고(CRImageReaderError 1),
+    //   구성이 바뀔 때마다 모델 준비에 15~18초가 다시 들었다. 그래서 부르는 쪽의 language 는 받되 구성은 바꾸지 않는다
+    let _ = language;
+    let languages: Vec<&str> = vec!["ko-KR", "en-US"];
+    let lines = match xware_host::ocr::read_base64(&data, iw, ih, &languages) {
+        Ok(l) => l,
+        // 실측(2026-11-28): 새로 설치된 프로그램이 Vision 을 처음 쓸 때(모델 준비에 약 15초) 그 프로세스의 **그다음 읽기들이 곧바로 실패**했다
+        //   (CRImageReaderError 1). 새 프로세스에서는 된다 — 그래서 실패하면 제 자식으로 한 번 더 읽는다
+        Err(first) => ocr_in_child(&data, iw, ih, &languages).map_err(|_| first)?,
+    };
+    let words: Vec<String> = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
+    let (sx, sy) = (rw / iw, rh / ih);
+    let mut rows: Vec<Value> = Vec::new();
+    let mut points: Vec<(i64, i64)> = Vec::new();
+    let max = args.get(if name == "scene" { "maxTargets" } else { "maxLines" }).and_then(|v| v.as_u64()).unwrap_or(if name == "scene" { 120 } else { 400 }) as usize;
+    let total = lines.len();
+    for l in lines {
+        if !words.iter().all(|w| l.text.to_lowercase().contains(w)) || rows.len() >= max {
+            continue;
+        }
+        let (x, y, w, h) = (rx + l.rect.0 * sx, ry + l.rect.1 * sy, l.rect.2 * sx, l.rect.3 * sy);
+        let (cx, cy) = ((x + w / 2.0).round() as i64, (y + h / 2.0).round() as i64);
+        if name == "scene" {
+            rows.push(json!([rows.len() + 1, "text", l.text, cx, cy]));
+            points.push((cx, cy));
+        } else {
+            rows.push(json!([l.text, cx, cy, w.round() as i64, h.round() as i64]));
+        }
+    }
+    let elapsed = started.elapsed().as_millis() as u64;
+    if name == "read_text" {
+        return plain(json!({
+            "region": { "x": rx as i64, "y": ry as i64, "w": rw as i64, "h": rh as i64 },
+            "lineColumns": ["text", "x", "y", "w", "h"], "lines": rows, "counts": { "lines": total, "listed": rows.len() },
+            "language": languages.join("+"), "readBy": "macOS Vision on this Mac", "pictureFrom": source, "elapsedMs": elapsed,
+            "note": "Read by OCR on the Mac from a picture of the guest screen: letters can be wrong (l/I/1, O/0). x and y are the centre in screen pixels, ready for click.",
+        }));
+    }
+    // scene: 번호를 기억해 둔다. 새 scene 이 앞의 것을 낡게 한다
+    let id = server.host_scenes.get(&vm.vmx).map(|(n, _)| n + 1).unwrap_or(1_000_001);
+    server.host_scenes.insert(vm.vmx.clone(), (id, points));
+    plain(json!({
+        "scene": id, "window": null, "screen": { "x": rx as i64, "y": ry as i64, "w": rw as i64, "h": rh as i64 },
+        "targetColumns": ["n", "role", "name", "x", "y"], "targets": rows, "counts": { "textLines": total, "listed": rows.len() },
+        "ocr": { "language": languages.join("+"), "readBy": "macOS Vision on this Mac", "pictureFrom": source },
+        "elapsedMs": elapsed,
+        "note": "Linux guest: there is no accessibility tree, so every target is a line of visible text read by OCR (role text). Letters can be wrong, positions are measured. Things without text (icons, image buttons, empty fields) are not listed: find those in a screenshot and click by coordinates. The scene goes stale when the screen changes: take a new one after scrolling or opening something.",
+    }))
+}
+
+/// click·hover·scroll·drag 의 target(·toTarget)이 이 Mac 이 만든 scene 의 번호면 좌표로 바꾼다
+fn resolve_host_targets(server: &mut Server, vmx: &str, args: &mut Value) -> Res<()> {
+    for (target, x, y) in [("target", "x", "y"), ("toTarget", "toX", "toY")] {
+        let Some(n) = args.get(target).and_then(|v| v.as_u64()) else { continue };
+        let scene = args.get("scene").and_then(|v| v.as_u64());
+        let Some((id, points)) = server.host_scenes.get(vmx) else {
+            return Err(Fail::new("scene_stale", "There is no scene for this guest. Call scene first, then use its target numbers."));
+        };
+        if scene != Some(*id) {
+            return Err(Fail::new("scene_stale", format!("That scene is not the current one (current: {id}). Call scene again and use its numbers.")));
+        }
+        let Some((px, py)) = points.get(n as usize - 1) else {
+            return Err(Fail::new("bad_args", format!("Scene {id} has {} targets; there is no target {n}.", points.len())));
+        };
+        if let Some(m) = args.as_object_mut() {
+            m.insert(x.into(), (*px).into());
+            m.insert(y.into(), (*py).into());
+            m.remove(target);
+        }
+    }
+    if let Some(m) = args.as_object_mut() {
+        if !m.contains_key("target") && !m.contains_key("toTarget") {
+            m.remove("scene");
+        }
+    }
+    Ok(())
 }
 //#endregion
 

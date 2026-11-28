@@ -1,0 +1,61 @@
+//! 그림의 글자를 이 Mac 에서 읽는다(macOS 의 Vision). 게스트 안에 글자 읽기가 없는 게스트(Linux)를 위한 것이다 —
+//! 게스트에 아무것도 깔지 않아도 되고, 한글과 영문을 함께 읽는다.
+//!
+//! 좌표는 **넘겨받은 그림의 픽셀**(원점은 왼쪽 위)로 돌려준다. 화면 좌표로 옮기는 것은 부르는 쪽이 한다.
+use crate::{Fail, Res};
+
+pub struct Line {
+    pub text: String,
+    /// 그림 픽셀: x, y, w, h
+    pub rect: (f64, f64, f64, f64),
+    /// 0~1. Vision 이 준 값 그대로
+    pub confidence: f32,
+}
+
+#[cfg(target_os = "macos")]
+pub fn read(image: &[u8], width: f64, height: f64, languages: &[&str]) -> Res<Vec<Line>> {
+    use objc2::rc::Retained;
+    use objc2::AnyThread;
+    use objc2_foundation::{NSArray, NSData, NSDictionary, NSString};
+    use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
+
+    let fail = |m: String| Fail::new("ocr_failed", m);
+    unsafe {
+        let data = NSData::with_bytes(image);
+        let handler = VNImageRequestHandler::initWithData_options(VNImageRequestHandler::alloc(), &data, &NSDictionary::new());
+        let request = VNRecognizeTextRequest::new();
+        request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+        request.setUsesLanguageCorrection(true);
+        let langs: Vec<Retained<NSString>> = languages.iter().map(|l| NSString::from_str(l)).collect();
+        request.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
+        let as_request: Retained<VNRequest> = Retained::into_super(Retained::into_super(request.clone()));
+        handler.performRequests_error(&NSArray::from_retained_slice(&[as_request])).map_err(|e| fail(format!("Vision could not read the image: {}", e.localizedDescription())))?;
+        let mut out = Vec::new();
+        if let Some(results) = request.results() {
+            for obs in results.iter() {
+                let candidates = obs.topCandidates(1);
+                let Some(best) = candidates.iter().next() else { continue };
+                // Vision 의 상자는 0~1 로 정규화되어 있고 원점이 **왼쪽 아래**다
+                let b = obs.boundingBox();
+                let (x, w) = (b.origin.x * width, b.size.width * width);
+                let (h, y) = (b.size.height * height, (1.0 - b.origin.y - b.size.height) * height);
+                out.push(Line { text: best.string().to_string(), rect: (x, y, w, h), confidence: best.confidence() });
+            }
+        }
+        // 위에서 아래로, 왼쪽에서 오른쪽으로
+        out.sort_by(|a, b| (a.rect.1 / 12.0).floor().partial_cmp(&(b.rect.1 / 12.0).floor()).unwrap_or(std::cmp::Ordering::Equal).then(a.rect.0.partial_cmp(&b.rect.0).unwrap_or(std::cmp::Ordering::Equal)));
+        Ok(out)
+    }
+}
+
+/// base64 로 온 그림을 읽는다(에이전트와 호스트 캡처가 그렇게 준다)
+pub fn read_base64(image_base64: &str, width: f64, height: f64, languages: &[&str]) -> Res<Vec<Line>> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(image_base64.trim()).map_err(|e| Fail::new("ocr_failed", format!("the picture could not be decoded: {e}")))?;
+    read(&bytes, width, height, languages)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read(_image: &[u8], _width: f64, _height: f64, _languages: &[&str]) -> Res<Vec<Line>> {
+    Err(Fail::new("unsupported", "Reading text on the host needs macOS."))
+}

@@ -4,6 +4,7 @@ pub mod creds;
 pub mod fusion;
 pub mod hub;
 pub mod mks;
+pub mod ocr;
 pub mod store;
 pub mod update;
 
