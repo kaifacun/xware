@@ -44,6 +44,8 @@ struct Session {
     rd: OwnedObjectPath,
     stream: OwnedObjectPath,
     eyes: Option<Arc<Eyes>>,
+    /// 이 세션이 클립보드에 내놓은 글. 다른 프로그램이 붙여 넣으려 할 때 이것을 건넨다
+    offered: Arc<Mutex<String>>,
 }
 
 /// 화면 스트림을 받는 자식 프로세스와 그것이 낸 최신 장
@@ -159,7 +161,30 @@ impl MutterDesktop {
             *self.size.lock().unwrap_or_else(|p| p.into_inner()) = (w, h);
             Some(Arc::new(eyes))
         });
-        Ok(Session { rd, stream, eyes })
+        //#region 클립보드 — 세션에 클립보드를 켜고, 「붙여 넣을 내용을 달라」는 신호에 답하는 실을 둔다
+        let offered: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let empty: HashMap<&str, ZValue> = HashMap::new();
+        if self.conn.call_method(Some(RD), rd.as_str(), Some(RD_SESSION), "EnableClipboard", &(empty,)).is_ok() {
+            if let Ok(proxy) = zbus::blocking::Proxy::new(&self.conn, RD, rd.as_str().to_string(), RD_SESSION) {
+                if let Ok(signals) = proxy.receive_signal("SelectionTransfer") {
+                    let (conn, path, text) = (self.conn.clone(), rd.as_str().to_string(), offered.clone());
+                    std::thread::spawn(move || {
+                        for m in signals {
+                            let Ok((_mime, serial)) = m.body().deserialize::<(String, u32)>() else { continue };
+                            let wrote = conn.call_method(Some(RD), path.as_str(), Some(RD_SESSION), "SelectionWrite", &(serial,)).ok().and_then(|r| r.body().deserialize::<zbus::zvariant::OwnedFd>().ok()).map(|fd| {
+                                use std::io::Write;
+                                let mut f = std::fs::File::from(std::os::fd::OwnedFd::from(fd));
+                                let body = text.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                                f.write_all(body.as_bytes()).is_ok()
+                            }).unwrap_or(false);
+                            let _ = conn.call_method(Some(RD), path.as_str(), Some(RD_SESSION), "SelectionWriteDone", &(serial, wrote));
+                        }
+                    });
+                }
+            }
+        }
+        //#endregion
+        Ok(Session { rd, stream, eyes, offered })
     }
 
     fn ensure(&self) -> Result<Session, OpError> {
@@ -319,7 +344,7 @@ impl Desktop for MutterDesktop {
             "foreground": null,
             "capture": if self.eyes().is_some() { "pipewire (gstreamer)" } else { "none (the Mac captures the screen from outside)" },
             "input": "GNOME remote desktop interface",
-            "missing": if self.eyes().is_some() { json!(["window list and window_set", "accessibility tree (scene and observe return nothing)", "OCR", "clipboard", "recording"]) } else { json!(["screen capture inside the guest (gst-launch-1.0 with pipewiresrc was not found or stopped; screenshot comes from the Mac, about 0.3 s)", "window list and window_set", "accessibility tree (scene and observe return nothing)", "OCR", "clipboard", "recording", "watching the screen after a gesture"]) },
+            "missing": if self.eyes().is_some() { json!(["window list and window_set", "accessibility tree (scene and read_text are answered by OCR on the Mac)", "recording"]) } else { json!(["screen capture inside the guest (gst-launch-1.0 with pipewiresrc was not found or stopped; screenshot comes from the Mac, about 0.3 s)", "window list and window_set", "accessibility tree (scene and observe return nothing)", "OCR", "clipboard", "recording", "watching the screen after a gesture"]) },
         }))
     }
 
@@ -499,38 +524,53 @@ impl Desktop for MutterDesktop {
 
     fn type_text(&self, args: TypeArgs) -> OpResult {
         let pause = Duration::from_millis(args.delay_ms.unwrap_or(8).clamp(1, 200));
+        let text: String = args.text.chars().take(5000).collect();
+        let expected = args.text.chars().count();
+        let latin = |c: char| (c as u32) < 0x100;
+        // 라틴-1 글자만 있으면 글쇠로 친다
+        if text.chars().all(latin) {
+            for c in text.chars() {
+                self.tap(match c { '\n' => 0xff0d, '\t' => 0xff09, c => c as u32 }, pause)?;
+            }
+            return Ok(json!({ "typedChars": text.chars().count(), "expectedChars": expected, "textFound": null, "enteredBy": "keys", "note": "Sent, not confirmed: the field's text is not read back on Linux yet. Look at the screen." }));
+        }
+        //#region 그 밖의 글자(한글 등)가 섞여 있으면 클립보드에 담아 붙여 넣는다
+        // 실측(2026-11-28, Ubuntu 26.04): 유니코드 keysym 은 Mutter 가 버렸고, 입력기의 유니코드 입력(Ctrl+Shift+U)은 GTK 편집기에서는 맞았으나
+        //   Firefox 의 웹 입력란에서는 글자 하나가 16진 글자로 찍혔다(「한ae00 입력 시험」). 붙여넣기는 같은 칸에 한 글자도 틀리지 않고 들어갔다.
+        //   줄바꿈·탭은 글쇠로 보내고(한 줄 입력란에서 Enter 가 제출이 되도록), 그 사이의 토막을 붙여 넣는다. 끝나면 클립보드를 되돌린다
+        let before = self.clipboard_get().ok().flatten();
         let mut typed = 0;
-        let mut unicode = 0;
-        for c in args.text.chars().take(5000) {
-            // 줄바꿈·탭은 글쇠로, 라틴-1 은 keysym 그대로
-            let sym = match c {
-                '\n' => 0xff0d,
-                '\t' => 0xff09,
-                c if (c as u32) < 0x100 => c as u32,
-                c => {
-                    // 그 밖의 글자(한글 등): 실측(2026-11-28) — 유니코드 keysym 은 자판 배열에 없어 Mutter 가 버렸다.
-                    //   입력기(IBus)의 유니코드 입력으로 넣는다: Ctrl+Shift+U, 16진 코드, 빈칸
-                    let held = self.hold(&["ctrl".into(), "shift".into()])?;
-                    let r = self.tap(0x75, pause);
-                    self.release(held);
-                    r?;
-                    // 실측: 간격 30ms 로는 잇달아 넣을 때 네 글자 중 하나가 16진 글자 그대로 찍혔다 — 입력기가 상태를 바꿀 틈을 준다
-                    std::thread::sleep(Duration::from_millis(90));
-                    for d in format!("{:x}", c as u32).chars() {
-                        self.tap(d as u32, pause)?;
-                    }
-                    std::thread::sleep(Duration::from_millis(40));
-                    self.tap(0x20, pause)?;
-                    std::thread::sleep(Duration::from_millis(160));
-                    unicode += 1;
-                    typed += 1;
-                    continue;
-                }
-            };
-            self.tap(sym, pause)?;
+        let mut piece = String::new();
+        let flush = |piece: &mut String| -> Result<(), OpError> {
+            if piece.is_empty() {
+                return Ok(());
+            }
+            self.clipboard_set(piece)?;
+            std::thread::sleep(Duration::from_millis(60));
+            let held = self.hold(&["ctrl".into()])?;
+            let r = self.tap(0x76, Duration::from_millis(12));
+            self.release(held);
+            r?;
+            // 붙여 넣는 쪽이 내용을 받아 갈 틈
+            std::thread::sleep(Duration::from_millis(180));
+            piece.clear();
+            Ok(())
+        };
+        for c in text.chars() {
+            if c == '\n' || c == '\t' {
+                flush(&mut piece)?;
+                self.tap(if c == '\n' { 0xff0d } else { 0xff09 }, pause)?;
+            } else {
+                piece.push(c);
+            }
             typed += 1;
         }
-        Ok(json!({ "typedChars": typed, "expectedChars": args.text.chars().count(), "textFound": null, "unicodeChars": unicode, "note": if unicode > 0 { "Sent, not confirmed. Characters outside Latin-1 (such as Korean) were entered through the input method's Unicode entry (Ctrl+Shift+U, code, space), which works in GTK and most desktop apps but not everywhere: look at the screen." } else { "Sent, not confirmed: the field's text is not read back on Linux yet. Look at the screen." } }))
+        flush(&mut piece)?;
+        if let Some(b) = before {
+            let _ = self.clipboard_set(&b);
+        }
+        //#endregion
+        Ok(json!({ "typedChars": typed, "expectedChars": expected, "textFound": null, "enteredBy": "clipboard paste (Ctrl+V)", "note": "The text holds characters outside Latin-1 (such as Korean), so it was pasted with Ctrl+V and the clipboard was put back afterwards. Sent, not confirmed: look at the screen. A terminal pastes with Ctrl+Shift+V, so there this does not work: type commands in ASCII." }))
     }
 
     fn key(&self, args: KeyArgs) -> OpResult {
@@ -560,10 +600,42 @@ impl Desktop for MutterDesktop {
         Vec::new()
     }
     fn clipboard_get(&self) -> Result<Option<String>, OpError> {
-        Err(err("unsupported", "Clipboard access is not implemented for Linux guests yet."))
+        let s = self.ensure()?;
+        // 글이 아닌 것이 들어 있거나 비어 있으면 Mutter 가 오류를 낸다 — 그때는 None
+        for mime in ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"] {
+            let Ok(reply) = self.conn.call_method(Some(RD), s.rd.as_str(), Some(RD_SESSION), "SelectionRead", &(mime,)) else { continue };
+            let Ok(fd) = reply.body().deserialize::<zbus::zvariant::OwnedFd>() else { continue };
+            let mut f = std::fs::File::from(std::os::fd::OwnedFd::from(fd));
+            // 받은 파이프는 기다리지 않는 모드다 — 내용이 올 때까지(길어도 2초) 다시 읽는다. 실측: 그냥 읽으면 「잠시 쓸 수 없음」으로 끝났다
+            let mut bytes = Vec::new();
+            let mut buf = [0u8; 65536];
+            let started = Instant::now();
+            loop {
+                match f.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if started.elapsed() > Duration::from_secs(2) {
+                            if bytes.is_empty() {
+                                return Err(err("clipboard_failed", "The clipboard owner did not send its content within 2 s."));
+                            }
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => return Err(err("clipboard_failed", e.to_string())),
+                }
+            }
+            return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
+        }
+        Ok(None)
     }
-    fn clipboard_set(&self, _text: &str) -> Result<(), OpError> {
-        Err(err("unsupported", "Clipboard access is not implemented for Linux guests yet."))
+    fn clipboard_set(&self, text: &str) -> Result<(), OpError> {
+        let s = self.ensure()?;
+        *s.offered.lock().unwrap_or_else(|p| p.into_inner()) = text.to_string();
+        let mut opts: HashMap<&str, ZValue> = HashMap::new();
+        opts.insert("mime-types", ZValue::from(vec!["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING"]));
+        self.conn.call_method(Some(RD), s.rd.as_str(), Some(RD_SESSION), "SetSelection", &(opts,)).map(|_| ()).map_err(|e| err("clipboard_failed", format!("GNOME did not accept the clipboard content: {e}")))
     }
 
     fn launch(&self, args: LaunchArgs) -> OpResult {
