@@ -417,7 +417,8 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
             if !args.get("restart").and_then(|v| v.as_bool()).unwrap_or(false) {
                 return Err(Fail::new("restart_required", "This virtual machine runs without a window, and a window cannot be attached to a running one (measured). Pass restart: true to shut the guest down and start it again with a window: unsaved work in the guest is lost, and after the boot it stops at the sign-in screen."));
             }
-            irreversible("vm_show_window", &vm.vmx, "restart", || fusion::vmrun(&["stop", &vm.vmx, "soft"], false, POWER))?;
+            store::journal("vm_show_window", &vm.vmx, "restart", "sent");
+            call(server, "vm_stop", json!({ "vm": vm.vmx, "mode": "soft" }))?;
             let mut out = start_vm(&vm.vmx, true)?;
             if let Some(m) = out.result.as_object_mut() {
                 m.insert("restarted".into(), true.into());
@@ -430,6 +431,38 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
             if mode != "soft" && mode != "hard" {
                 return Err(Fail::new("bad_args", "mode must be soft or hard."));
             }
+            //#region 리눅스 게스트의 정상 종료 — VMware Tools 가 없으면 vmrun 의 soft 는 답 없이 멎는다(실측 180초). 에이전트에게 종료를 시킨다
+            if mode == "soft" && fusion::is_linux_guest(&vm.vmx) {
+                if !fusion::is_running(&vm.vmx)? {
+                    return plain(json!({ "mode": mode, "running": false, "alreadyOff": true }));
+                }
+                if !agent_here_soon(server, &vm.vmx) {
+                    return Err(Fail::new("soft_stop_unavailable", "This Linux guest has no connected agent, and without VMware Tools VMware cannot ask it to shut down (vmrun waits without an answer). Shut it down from inside the guest, or call vm_stop with mode hard (a power-off: unsaved work in the guest is lost)."));
+                }
+                let started = std::time::Instant::now();
+                // 실측(2026-11-28, Ubuntu 26.04): `systemctl poweroff` 는 저장하지 않은 문서가 있는 앱이 막으면 아무 일도 하지 않고,
+                //   `-i` 는 관리자 인증을 요구해 조용히 실패했다. GNOME 의 종료 요청은 60초 카운트다운 창을 띄운 뒤 끈다
+                store::journal("vm_stop", &vm.vmx, "soft (agent: gnome-session-quit --power-off)", "sent");
+                let by = match server.agent_call(&vm.vmx, "launch", json!({ "path": "gnome-session-quit", "args": "--power-off" })) {
+                    Ok(_) => "gnome-session-quit --power-off (GNOME shows a 60 s countdown, then powers off)",
+                    Err(e) if e.code == "not_found" => {
+                        server.agent_call(&vm.vmx, "launch", json!({ "path": "systemctl", "args": "poweroff" }))?;
+                        "systemctl poweroff"
+                    }
+                    Err(e) => return Err(e),
+                };
+                let mut running = true;
+                while started.elapsed() < Duration::from_secs(150) {
+                    std::thread::sleep(Duration::from_secs(2));
+                    if !fusion::is_running(&vm.vmx).unwrap_or(true) {
+                        running = false;
+                        break;
+                    }
+                }
+                store::journal("vm_stop", &vm.vmx, "soft", if running { "unknown" } else { "ok" });
+                return plain(json!({ "mode": mode, "by": format!("guest agent: {by}"), "running": running, "elapsedMs": started.elapsed().as_millis() as u64, "note": if running { Value::from("The guest was asked to shut down but is still running after 150 s: an app may be refusing to quit. Look with screenshot, or use mode hard.") } else { Value::Null } }));
+            }
+            //#endregion
             let c = irreversible("vm_stop", &vm.vmx, mode, || fusion::vmrun(&["stop", &vm.vmx, mode], false, POWER))?;
             plain(json!({ "mode": mode, "running": fusion::is_running(&vm.vmx).ok(), "elapsedMs": c.elapsed_ms }))
         }
@@ -923,6 +956,21 @@ fn agent_here(server: &mut Server, vmx: &str) -> bool {
     server.hub().and_then(|h| h.info()).ok().and_then(|i| i.get("agents").and_then(|a| a.as_array()).map(|a| a.iter().any(|x| x.get("vm").and_then(|v| v.as_str()) == Some(key.as_str())))).unwrap_or(false)
 }
 
+/// 에이전트가 붙어 있는가 — 설치된 적이 있으면 잠깐(길어도 7초) 기다려 본다.
+/// 허브가 방금 다시 떴으면 도는 에이전트가 아직 걸어 오지 않았을 수 있다(5초 안에 다시 건다). 실측: 그 틈에 「없다」로 읽어 정상 종료를 거절했다
+fn agent_here_soon(server: &mut Server, vmx: &str) -> bool {
+    for _ in 0..14 {
+        if agent_here(server, vmx) {
+            return true;
+        }
+        if agent::token(vmx).is_none() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    false
+}
+
 /// 에이전트가 열린 바탕화면을 보고 있는가. 에이전트가 없으면 None.
 /// 실측: 잠금 화면의 첫 장(시계가 보이는 가림막)은 에이전트가 **찍을 수 있다** — 그래서 캡처 성공만으로는 모자라고,
 /// 맨 앞 창이 잠금 앱(LockApp)이 아닌지도 본다. 비밀번호 칸이 선 뒤에는 캡처가 실패한다
@@ -1257,7 +1305,7 @@ fn login_linux(server: &mut Server, args: &Value, vm: &fusion::Vm) -> Res<Output
     if secret.chars().any(|ch| mks::usage_for_char(ch).is_none() || ch == '\n' || ch == '\t') {
         return Err(Fail::new("untypable_text", "The stored password holds a character that is not on a US keyboard, so the outside keyboard cannot type it. Nothing was typed."));
     }
-    if agent_here(server, &vm.vmx) {
+    if agent_here_soon(server, &vm.vmx) {
         return Err(Fail::new("not_at_sign_in", "The guest agent is connected, so a user is signed in to the desktop. Nothing was typed."));
     }
     if args.get("atSignInScreen").and_then(|v| v.as_bool()) != Some(true) {
@@ -1300,7 +1348,7 @@ fn install_linux(server: &mut Server, args: &Value, vm: &fusion::Vm) -> Res<Outp
         return Err(Fail::new("vm_not_running", "The virtual machine is not running. Call vm_start (or doctor with fix true) first."));
     }
     // 터미널에 치려면 바탕화면이 열려 있어야 한다. 증거: 에이전트가 붙어 있다(=사용자 세션이 있다), 또는 부르는 쪽이 확인했다
-    let connected_before = agent_here(server, &vm.vmx);
+    let connected_before = agent_here_soon(server, &vm.vmx);
     if !connected_before && args.get("desktopShowing").and_then(|v| v.as_bool()) != Some(true) {
         return Err(Fail::new("desktop_unconfirmed", "On a Linux guest the agent is installed through the keyboard: X Ware opens a terminal (Ctrl+Alt+T) and types one short command. That needs a signed-in desktop, and X Ware cannot see whether there is one. Look with vm_screenshot: if it shows the desktop, call agent_install again with desktopShowing true; if it shows the sign-in screen, call vm_login with atSignInScreen true first. Nothing was typed."));
     }

@@ -6,7 +6,7 @@
 
 X Ware is an [MCP](https://modelcontextprotocol.io) server for macOS + VMware Fusion. An agent such as Claude Code calls its tools; a small program inside the guest turns them into real mouse and keyboard input.
 
-> **Status: early.** Windows guests work end to end, including UAC prompts, the sign-in screen after a reboot, OCR, recording and a status app. Linux guests have only a first, partly measured backend. Everything below says plainly what was measured and what was not. Code comments and the design notes in [`.plan/xware.md`](.plan/xware.md) are in Korean.
+> **Status: early.** Windows guests work end to end, including UAC prompts, the sign-in screen after a reboot, OCR, recording and a status app with a built-in remote control view. Linux guests (GNOME on Wayland, ARM64) can be driven with mouse and keyboard and are seen through host capture; they have no window list, accessibility tree, OCR, clipboard or recording yet. Everything below says plainly what was measured and what was not. Code comments and the design notes are in Korean.
 
 ## How it fits together
 
@@ -82,12 +82,14 @@ If the build was not notarized, macOS blocks the first launch of a downloaded co
 
 ## Build from source
 
-Requires Rust, macOS, and for the Windows agents a MinGW cross toolchain (`brew install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`) plus [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) for the ARM64 agent (`rustup target add aarch64-pc-windows-gnullvm`, unpack llvm-mingw under `~/.cache/xware-toolchain/`).
+Requires Rust, macOS, [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) with `rustup target add aarch64-unknown-linux-musl` for the Linux agent, and for the Windows agents a MinGW cross toolchain (`brew install mingw-w64`, `rustup target add x86_64-pc-windows-gnu`) plus [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) for the ARM64 agent (`rustup target add aarch64-pc-windows-gnullvm`, unpack llvm-mingw under `~/.cache/xware-toolchain/`).
 
 ```sh
 scripts/bundle-app.sh        # X Ware.app + zip + dmg, signed with the identity in .env.release (ad-hoc without one)
-scripts/release.sh patch     # bump, build, sign, (notarize,) sign the update feed and upload — see .env.release.example
+scripts/release.sh           # build, sign, (notarize,) sign the update feed and upload — see .env.release.example
 ```
+
+The version (`x.y.z` in `Cargo.toml`) goes up by one on every commit through `.githooks/pre-commit` (run `git config core.hooksPath .githooks` once after cloning); past 99 the next field goes up. A release publishes the version of the current commit.
 
 The release layout is the one Side X uses: a public storage bucket holding `feed/darwin-arm64.json` (the manifest, ed25519-signed) and `<version>/XWare-<version>-arm64.zip`. The update signing key lives only in `.release-key` on the release machine; **losing or replacing it strands every installed copy**, so keep a backup.
 
@@ -136,7 +138,7 @@ XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
 - Recording uses a hardware H.264 encoder only if the guest has one; a VMware guest we measured had none, so encoding was software and dropped frames at 8 fps under emulation.
 - Measured at 100%, 125%, 150% and 200% display scale, on one monitor. Not measured: several monitors, two Fusion VMs at once, macOS firewall on.
 - `vmrun` takes passwords as command-line arguments and `vm_login` sends the password as individual key codes through `vmcli` arguments, so they are visible in `ps` on the Mac while a call runs.
-- Linux guests: a first X11 backend exists (capture, mouse, keyboard including Unicode typing, window list and arrangement, launch) and was measured in a Docker container with Xvfb, not in an Ubuntu VM. It has no accessibility tree, OCR, clipboard or recording yet, no install path through `agent_install`, and does not work in a Wayland session. Build it with `cargo zigbuild --release --target aarch64-unknown-linux-musl -p xware-agent`.
+- Linux guests: measured on Ubuntu 26.04 (GNOME Shell 50, Wayland, ARM64). The agent sends pointer, buttons, wheel and keys through GNOME's remote desktop D-Bus interface; characters outside Latin-1 go in through the input method's Unicode entry (Ctrl+Shift+U), which worked in a GTK text editor and is not guaranteed everywhere. The agent cannot capture the screen: `screenshot` is taken from the Mac (about 0.3 s, whole screen), so a gesture result cannot say what changed. No window list, `window_set`, `scene`/`observe`, OCR, clipboard or recording. The agent is installed by typing one command into a terminal (Ctrl+Alt+T, about 25 s) and needs no VMware Tools; installing with autostart also turns off that user's screen blanking and automatic lock. `vm_stop` soft asks GNOME to power off (a 60 s countdown). An older X11 backend exists and was measured only in a Docker container. Not measured: other desktops (KDE), other distributions, x86-64.
 - The app bundle is signed with a Developer ID when one is configured; notarization needs an Apple notary profile (`XWARE_NOTARY_PROFILE`) and has not been run yet.
 - `snapshot_create` and `snapshot_delete` were measured on an encrypted VM (through `vmcli`, because `vmrun snapshot` fails there). `snapshot_revert` has not been run.
 
