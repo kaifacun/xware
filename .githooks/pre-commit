@@ -1,0 +1,12 @@
+#!/bin/sh
+# 커밋할 때마다 버전을 한 자리 올려 같은 커밋에 싣는다(x.y.z, z 가 99 를 넘으면 y 가 오른다).
+# 켜는 법(저장소를 받은 뒤 한 번): git config core.hooksPath .githooks
+# 건너뛰기: XWARE_NO_BUMP=1 git commit …   (병합·되돌리기처럼 버전을 올리면 안 되는 커밋)
+[ -n "$XWARE_NO_BUMP" ] && exit 0
+ROOT=$(git rev-parse --show-toplevel)
+# 병합·리베이스·체리픽 중에는 올리지 않는다
+GIT_DIR=$(git rev-parse --git-dir)
+[ -e "$GIT_DIR/MERGE_HEAD" ] || [ -d "$GIT_DIR/rebase-merge" ] || [ -d "$GIT_DIR/rebase-apply" ] || [ -e "$GIT_DIR/CHERRY_PICK_HEAD" ] && exit 0
+NEW=$("$ROOT/scripts/bump-version.sh") || exit 1
+git add "$ROOT/Cargo.toml" "$ROOT/Cargo.lock"
+echo "version: $NEW"

@@ -343,6 +343,12 @@ UAC 창(`vmcli` 로 Yes) → 설치 → 크롬이 떠서 「Sign in to Chrome」
 | 창과 함께 켜기 | `vmrun start gui` 가 거절되면 Fusion 앱으로 연다(`open -g -a`). `vm_start` 2초에 창과 함께 켜짐(`startedBy: "fusion app"`), 꺼진 상태에서 doctor fix 가 69초에 준비 완료 | 2026-11-28 확인. Fusion 이 떠 있을 때만 쟀다(꺼져 있을 때·Fusion 이 암호를 물을 때는 재지 않았다 — 30초 안에 안 켜지면 창 없이 켠다). `vm_stop` 뒤 70초 동안 VM 은 꺼진 채였다: 앞서 본 「끄자마자 다시 켜짐」은 그때 걸어 둔 `open` 요청 때문이었다. 창이 실제로 있는지는 코드가 재지 않는다 |
 | 일시 중지 뒤 Fusion 앱으로 재개 | `vm_suspend`(16초) 뒤 `vm_start` 가 Fusion 앱으로 6.5초에 재개(창 있음). 재개 뒤 `vm_type` 은 성공이라 답했으나 메모장(전경 확인됨)에 글이 들어가지 않았다 — 창 없이 켠 VM 에서 잰 「재개 뒤 호스트 키가 닿지 않는다」가 여기서도 같았다 | 2026-11-28, 한 번 봄 |
 | VM 이 둘인 라이브러리 | 앱이 다룰 VM 을 고른다(가상 머신 화면의 「이 가상 머신 선택」, 고른 적 없으면 첫 번째). 터미널은 `xware-mcp doctor --vm <이름>` | 2026-11-28 화면으로 확인(Windows + Ubuntu). Ubuntu 카드의 버튼·점검 항목은 아직 Windows 용 문구다 |
+| 자격 증명은 VM 마다 | 키체인 계정 `<이름>@<VM 키>`. 없으면 `@` 없는 공통 계정을 읽는다(0.1.1 까지 저장한 것). 앱 설정 화면은 보고 있는 VM 의 것을 저장한다 | 2026-11-28 빌드·doctor 통과. 설정 화면 저장은 눌러 보지 않았다 |
+| 앱의 여러 VM 화면 | VM 탭(상태 점)으로 볼 VM 을 고르고, 점검은 모든 VM 을 동시에 한다. 「이 가상 머신 선택」은 없앴다. Windows 가 아닌 게스트는 「에이전트 미지원」으로 보이고 설치·로그인 버튼을 내지 않는다 | 개요 화면만 창 캡처로 확인. 진단·가상 머신·설정 화면은 눈으로 확인하지 못했다(사용자가 화면을 쓰는 중이라 클릭하지 않았다) |
+| 창 유무 판별 | `ps` 의 vmware-vmx 인자: Fusion 앱이 켠 것은 `name=VMware Fusion;`, vmrun nogui 는 `name=vmrun;` → `vm_state.window`, 도구 `vm_show_window`(창 없이 돌면 `restart: true` 로 껐다 켠다) | 2026-11-28 확인: restart_required → restart → window true → doctor fix ready |
+| ⚠️ Fusion 창을 닫으면 | **VM 이 일시 중지된다**(Fusion 기본 설정 「When closing a virtual machine: Suspend」, 99초 걸림, 에이전트 끊김). 설정의 다른 선택은 Power off 와 「Confirm before closing」(확인 창에 백그라운드 실행이 있는 것으로 보이나 눌러 보지 않았다) | 2026-11-28 한 번 봄. 이때 `vm_state.window` 는 계속 true 라 틀린다(프로세스 인자는 그대로) → 「창을 닫고 라이브로만 보기」는 Fusion 창으로는 깔끔히 안 된다. 다음 일: X Ware 자체의 조작 가능한 화면(라이브 화면에서 마우스·키보드) |
+| doctor fix 가 부팅을 기다림 | Tools 가 running 이 아니면 최대 90초 기다린다 | 2026-11-28: 창과 함께 켠 직후 doctor fix → 80초에 ready |
+| 버전 | 커밋마다 `.githooks/pre-commit` → `scripts/bump-version.sh`(z+1, 99 넘으면 y+1). 배포는 버전을 올리지 않는다. 저장소를 받은 뒤 한 번 `git config core.hooksPath .githooks` | |
 
 시험 이음새: `XWARE_TEST_FORCE_KEYBOARD_INSTALL`(계정이 있어도 키보드로 설치), `XWARE_TEST_NO_GUEST_ACCOUNT`(계정이 없는 구성을 키체인을 건드리지 않고 본다).
 

@@ -16,7 +16,8 @@ description: X Ware 를 Supabase 공개 버킷으로 배포한다(OTA 업데이�
 git status --porcelain                 # 비어 있어야 한다 (아니면 release.sh 가 거절한다)
 ls -l .env.release .release-key        # 둘 중 하나라도 없으면 이 컴퓨터는 배포 컴퓨터가 아니다
 awk -F= '/^(SUPABASE_|XWARE_)/{print $1, (length($2)>0?"set":"EMPTY")}' .env.release   # 값은 출력하지 않는다
-grep -m1 '^version' Cargo.toml
+scripts/bump-version.sh --show         # 지금 버전 (커밋할 때마다 자동으로 오른다)
+git config core.hooksPath              # .githooks 여야 한다 (아니면: git config core.hooksPath .githooks)
 security show-keychain-info ~/Library/Keychains/login.keychain-db   # 코드 서명에 필요
 ```
 
@@ -49,19 +50,22 @@ find crates/agent/src crates/proto/src -newer "$E" -name '*.rs'
 
 ```sh
 osascript -e 'tell application "X Ware" to quit'
-scripts/release.sh patch --notes "<사용자에게 보일 변경 요약 한 줄>" --skip-arm64-build
+scripts/release.sh --notes "<사용자에게 보일 변경 요약 한 줄>" --skip-arm64-build
 ```
 
-- `patch` 는 0.1.1 → 0.1.2, `minor` 는 0.1.x → 0.2.0. 사용자가 말하지 않으면 `patch`.
+- **버전 인자(`patch`·`minor`)를 붙이지 않는다.** 버전은 커밋할 때마다 `.githooks/pre-commit` 이 한 자리씩 올린다
+  (x.y.z 의 z 를 +1, 99 를 넘으면 y 가 오르고 z 는 0). 배포는 지금 커밋의 버전을 그대로 올린다.
+- 지금 버전이 이미 배포된 버전과 같으면(마지막 배포 뒤 커밋이 없으면) 올릴 것이 없다. 사용자에게 그렇게 알린다.
+  배포된 버전: `"target/release/bundle/X Ware.app/Contents/MacOS/xware-app" --update-check` 의 `latest`.
 - `--notes` 는 앱의 업데이트 알림에 그대로 보인다. 마지막 배포 이후 커밋(`git log <마지막 chore(release) 커밋>..HEAD --oneline`)을 사용자 관점의 한 줄로 요약한다.
-- `--dry-run` 은 사용자가 먼저 시험해 보자고 할 때만 쓴다. ⚠️ `patch` 와 함께 쓰면 **버전은 실제로 올라간다.**
+- `--dry-run` 은 사용자가 먼저 시험해 보자고 할 때만 쓴다.
 
 ### 스크립트가 하는 일
 
 | 단계 | 내용 |
 |---|---|
 | 확인 | `.env.release`·서명 키·커밋되지 않은 변경·키체인·주소를 확인하고, 문제가 있으면 올리기 전에 멈춘다 |
-| 버전 | `Cargo.toml` 의 `version` 을 한 자리 올린다 |
+| 버전 | `Cargo.toml` 의 `version` 을 읽는다(올리지 않는다) |
 | 빌드 | `scripts/bundle-app.sh` — 앱·MCP 서버·Windows 에이전트를 묶고 코드 서명한다. 업데이트 주소가 앱에 들어간다 |
 | 공증 | `XWARE_NOTARY_PROFILE` 이 있을 때만 |
 | 검사 | 올라갈 zip 을 앱이 설치할 때와 같은 순서로 검사한다(압축 해제 → 코드 서명 → 번들 ID → 버전 → 에이전트 포함 여부) |
@@ -97,18 +101,16 @@ pkill -f "$T/X Ware.app"; rm -rf "$T"
 ## 5. 마무리
 
 ```sh
-git add Cargo.toml Cargo.lock && git commit -m "chore(release): <새 버전>"
 open -g "target/release/bundle/X Ware.app"
 ```
 
-- `Cargo.toml`·`Cargo.lock` **둘만** 커밋한다. `git add -A` 를 쓰지 않는다.
+- 배포 자체로는 커밋할 것이 없다(버전은 이미 커밋에 들어 있다). 버전만 올리는 커밋을 따로 만들지 않는다.
 - **푸시하지 않는다.** 푸시는 사용자가 한다.
 - 보고에 적을 것: 올라간 버전, 피드 주소, 처음 설치용 dmg 주소, 공증 여부, 4번 확인 결과, ARM64 에이전트가 최신인지.
 
 ## 문제가 생겼을 때
 
-- **업로드가 중간에 실패**: 피드는 마지막에 올라가므로 앱들은 아직 이전 버전을 본다. 버전은 이미 올라가 있다.
-  같은 버전으로 다시 올리려면 버전 인자 없이 `scripts/release.sh --allow-dirty --notes "…" --skip-arm64-build` 를 실행한다(`patch` 를 다시 붙이면 한 자리 더 오른다).
+- **업로드가 중간에 실패**: 피드는 마지막에 올라가므로 앱들은 아직 이전 버전을 본다.   같은 명령을 다시 실행하면 같은 버전으로 다시 올린다.
 - **코드 서명 실패**(`errSecInternalComponent`, `User interaction is not allowed`): 키체인이 잠겨 있다. 1번의 unlock 명령을 사용자에게 요청한다.
 - **`… is older than the agent source`**: 2번으로 돌아간다.
 - **업데이트 확인이 `feed_unreachable`**: 피드 주소를 `curl -I` 로 확인한다. 버킷이 공개인지, `SUPABASE_RELEASE_PREFIX` 가 맞는지 본다.

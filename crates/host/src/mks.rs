@@ -25,7 +25,7 @@ pub const WIN: u8 = 8;
 
 //#region vmcli 부르기
 fn vmcli(vmx: &str, args: &[&str], timeout: Duration) -> Res<Call> {
-    let c = creds::read();
+    let c = creds::read(Some(vmx));
     let encrypted = fusion::is_encrypted(vmx);
     if encrypted && c.encryption_pass.is_none() {
         return Err(Fail::new("vm_password_missing", "This virtual machine is encrypted and no encryption password is configured. Set it in the X Ware app, or as XWARE_VM_ENCRYPTION_PASS."));

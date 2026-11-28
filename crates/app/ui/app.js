@@ -32,7 +32,7 @@ async function busy(button, work) {
   button.innerHTML = '<span class="spin"></span>' + button.textContent;
   try { return await work(); } finally { button.disabled = false; button.innerHTML = html; }
 }
-const state = { pre: null, doc: null, details: {}, fixing: false };
+const state = { pre: null, doc: null, docs: {}, details: {}, fixing: false };
 //#endregion
 
 //#region 점검 항목의 우리말 — MCP 도구 doctor 의 id 를 화면 문구로 옮긴다
@@ -65,17 +65,49 @@ const failText = (c, meta) => {
   return m.length ? `${m.join(', ')}이(가) 저장되어 있지 않습니다.` : meta.fail;
 };
 const checkOf = (id) => (state.doc && state.doc.checks || []).find((c) => c.id === id);
-//#region 다룰 가상 머신 고르기 — 라이브러리에 VM 이 여럿이면 사용자가 고른 것, 고른 적이 없으면 첫 번째
-const SELECTED_KEY = 'xware.selectedVm';
-const selectedVmx = () => { try { return localStorage.getItem(SELECTED_KEY); } catch (e) { return null; } };
-const currentVm = () => {
-  const vms = ((state.pre && state.pre.status && state.pre.status.vms) || []).filter((v) => v.present);
-  return vms.find((v) => v.vmx === selectedVmx()) || vms[0] || null;
-};
+//#region 보고 있는 가상 머신 — 여러 VM 이 동시에 준비·제어될 수 있다. 탭은 화면에 「어느 VM 을 보일지」만 고른다
+const VIEW_KEY = 'xware.viewVm';
+const viewVmx = () => { try { return localStorage.getItem(VIEW_KEY); } catch (e) { return state.view || null; } };
+const presentVms = () => ((state.pre && state.pre.status && state.pre.status.vms) || []).filter((v) => v.present);
+const currentVm = () => { const vms = presentVms(); return vms.find((v) => v.vmx === (state.view || viewVmx())) || vms[0] || null; };
 const vmArg = () => (currentVm() || {}).vmx || null;
-function selectVm(vmx) {
-  try { localStorage.setItem(SELECTED_KEY, vmx); } catch (e) { /* 저장하지 못해도 이번 실행에서는 아래 state 로 동작한다 */ }
-  refresh();
+const isWindows = (v) => !v || !v.guestOS || String(v.guestOS).toLowerCase().includes('windows');
+const unsupported = (d) => !!(d && (d.checks || []).some((c) => c.unsupportedOs));
+/** VM 한 대의 상태 점: ok(준비됨) · bad(조치 필요) · ''(꺼짐·미지원) · busy(확인 중) */
+const vmDot = (v) => { const d = state.docs[v.vmx]; return !d ? 'busy' : d.ready ? 'ok' : unsupported(d) || errorOf(d) ? '' : 'bad'; };
+function viewVm(vmx) {
+  state.view = vmx;
+  try { localStorage.setItem(VIEW_KEY, vmx); } catch (e) { /* 저장하지 못해도 state.view 로 동작한다 */ }
+  state.doc = state.docs[vmx] || null;
+  $('screenImg').hidden = true; $('screenEmpty').hidden = false; $('screenHint').textContent = '';
+  renderAll();
+}
+function renderVmTabs() {
+  const vms = presentVms();
+  const cur = (currentVm() || {}).vmx;
+  document.querySelectorAll('.vm-tabs').forEach((box) => {
+    box.hidden = vms.length < 2;
+    box.replaceChildren(...vms.map((v) => el('button', { class: v.vmx === cur ? 'active' : '', type: 'button', onclick: () => viewVm(v.vmx) }, el('span', { class: `dot ${vmDot(v)}` }), v.displayName)));
+  });
+}
+function renderAll() {
+  renderVmTabs(); renderHero(); renderStepper(); renderDoctor(); renderConnect(); renderSettings(); renderOverviewVm(); renderVms(); renderSummary();
+}
+/** 사이드바 아래와 메뉴 막대: 모든 VM 을 합친 상태 */
+function renderSummary() {
+  const vms = presentVms();
+  const pill = $('sidePill');
+  if (state.fixing) return;
+  const docs = vms.map((v) => state.docs[v.vmx]).filter(Boolean);
+  const usable = docs.filter((d) => !unsupported(d));
+  const ready = usable.filter((d) => d.ready).length;
+  let text; let cls;
+  if (vms.length < 2) { const d = state.doc; cls = !d ? 'busy' : d.ready ? 'ok' : 'bad'; text = !d ? '확인 중' : d.ready ? '준비 완료' : '조치 필요'; }
+  else if (docs.length < vms.length) { cls = 'busy'; text = '확인 중'; }
+  else { cls = ready === usable.length && ready > 0 ? 'ok' : ready > 0 ? 'ok' : 'bad'; text = usable.length ? `VM ${usable.length}대 중 ${ready}대 준비됨` : '지원되는 VM 없음'; }
+  pill.className = `pill ${cls}`;
+  $('sidePillText').textContent = text;
+  invoke('tray_status', { text }).catch(() => {});
 }
 //#endregion
 //#endregion
@@ -95,6 +127,12 @@ function renderHero() {
   const err = errorOf(d);
   const fails = (d.checks || []).filter((c) => c.status === 'fail');
   const badge = $('navBadge');
+  if (unsupported(d)) {
+    badge.hidden = true;
+    hero.className = 'hero info';
+    hero.replaceChildren(el('div', { class: 'hero-icon', html: ICON.skipped }), el('div', {}, el('div', { class: 'hero-title' }, '이 게스트 운영 체제는 아직 게스트 에이전트를 지원하지 않습니다'), el('div', { class: 'hero-sub' }, '지금은 Windows 게스트만 지원합니다. 이 가상 머신에서는 전원 제어, 스냅샷, 화면 보기, 호스트 키 입력을 사용할 수 있습니다.')));
+    return;
+  }
   badge.hidden = !fails.length;
   badge.textContent = fails.length;
   if (d.ready) {
@@ -146,6 +184,7 @@ function vmFacts(v, d) {
   if (drv !== undefined) put('제어 중인 세션', drv ? (typeof drv === 'string' ? drv : drv.session || JSON.stringify(drv)) : '없음');
   put('스냅샷', st.snapshots ? (st.snapshots.length ? `${st.snapshots.length}개` : '없음') : null);
   put('암호화', st.encrypted == null ? null : st.encrypted ? '사용' : '사용 안 함');
+  put('VM 창', st.window == null ? null : st.window ? '표시됨 (VMware Fusion)' : '없음 (백그라운드 실행)');
   return el('div', { class: 'facts' }, rows);
 }
 
@@ -154,7 +193,8 @@ function vmChips(v, d) {
   const connected = isConnected(v);
   return [
     el('span', { class: `chip ${power === 'running' ? 'ok' : 'warn'}` }, { running: '실행 중', suspended: '일시 중지됨', off: '꺼짐' }[power] || power),
-    el('span', { class: `chip ${connected ? 'ok' : 'bad'}` }, connected ? '에이전트 연결됨' : v.agentTokenPresent ? '에이전트 연결 안 됨' : '에이전트 미설치'),
+    isWindows(v) ? el('span', { class: `chip ${connected ? 'ok' : 'bad'}` }, connected ? '에이전트 연결됨' : v.agentTokenPresent ? '에이전트 연결 안 됨' : '에이전트 미설치')
+      : el('span', { class: 'chip' }, '에이전트 미지원 (Windows만 지원)'),
   ];
 }
 const isConnected = (v) => (((state.pre.status || {}).hub || {}).agents || []).some((a) => a.vm === v.vmKey);
@@ -164,7 +204,7 @@ function renderOverviewVm() {
   const box = $('overviewVm');
   if (!v) { box.replaceChildren(el('div', { class: 'empty' }, el('b', {}, '가상 머신이 없습니다'), '[진단] 탭에서 준비 방법을 확인하세요.')); return; }
   const d = state.details[v.vmx] || {};
-  box.replaceChildren(el('div', { class: 'vm-title', style: 'margin-bottom:12px' }, v.displayName, vmChips(v, d)), vmFacts(v, d));
+  box.replaceChildren(el('div', { class: 'vm-title', style: 'margin-bottom:12px' }, v.displayName, vmChips(v, d)), vmFacts(v, d), vmActions(v));
 }
 //#endregion
 
@@ -229,6 +269,7 @@ async function runFix(button, desktopShowing) {
     const r = await invoke('doctor', { fix: true, desktopShowing: !!desktopShowing, vm: vmArg() });
     state.fixing = false;
     state.doc = r;
+    if (vmArg()) state.docs[vmArg()] = r;
     const done = (r.fixed || []).filter((f) => f.ok).length;
     toast(errorOf(r) || (r.ready ? '모든 준비가 완료되었습니다.' : done ? `${done}개 항목을 해결했습니다. 남은 항목을 확인하세요.` : '자동으로 해결하지 못했습니다. 진단 탭을 확인하세요.'), !!errorOf(r) || !r.ready);
   });
@@ -238,14 +279,48 @@ async function runFix(button, desktopShowing) {
 //#endregion
 
 //#region 가상 머신
+/** 되돌릴 수 없는 동작의 버튼: 처음 누르면 무엇이 일어나는지 보이고, 4초 안에 한 번 더 눌러야 실행한다 */
+function confirmBtn(label, warning, run) {
+  let armed = null;
+  const b = el('button', { class: 'btn', onclick: () => {
+    if (armed) { clearTimeout(armed); armed = null; b.classList.remove('danger'); b.textContent = label; run(b); return; }
+    b.classList.add('danger'); b.textContent = warning;
+    armed = setTimeout(() => { armed = null; b.classList.remove('danger'); b.textContent = label; }, 4000);
+  } }, label);
+  return b;
+}
 async function vmAction(action, button, vmx) {
   const v = vmx || (currentVm() || {}).vmx;
   if (!v) return;
   const r = await busy(button, () => invoke('act', { action, vm: v }));
   const err = errorOf(r);
-  const okText = { start: '가상 머신을 시작했습니다.', suspend: '가상 머신을 일시 중지했습니다.', install: '게스트 에이전트를 설치했습니다.', login: r && r.signedIn ? 'Windows에 로그인했습니다.' : '로그인하지 못했습니다. 화면을 확인하세요.', release: '제어를 해제했습니다.', snapshot: r && r.created ? `스냅샷 “${r.name}”을 만들었습니다.` : '스냅샷을 만들지 못했습니다.' }[action];
+  const okText = { start: '가상 머신을 시작했습니다.', suspend: '가상 머신을 일시 중지했습니다.', install: '게스트 에이전트를 설치했습니다.', login: r && r.signedIn ? 'Windows에 로그인했습니다.' : '로그인하지 못했습니다. 화면을 확인하세요.', release: '제어를 해제했습니다.', start_headless: '가상 머신을 창 없이 시작했습니다.', stop: '가상 머신을 종료했습니다.', show_window: r && r.restarted ? '창과 함께 다시 시작했습니다. 부팅 후 로그인 화면에서 멈춥니다.' : 'VM 창을 열었습니다.', snapshot: r && r.created ? `스냅샷 “${r.name}”을 만들었습니다.` : '스냅샷을 만들지 못했습니다.' }[action];
   toast(err || okText, !!err || (action === 'login' && !r.signedIn));
   refresh();
+}
+
+function vmActions(v) {
+  const d = state.details[v.vmx] || {};
+  const power = (d.state || {}).power || (v.running ? 'running' : 'off');
+  const connected = isConnected(v);
+  const drv = d.sessions && !d.sessions.error ? d.sessions.driving : null;
+  const act = (action, label, cls = '') => el('button', { class: `btn ${cls}`, onclick: (e) => vmAction(action, e.currentTarget, v.vmx) }, label);
+  const actions = el('div', { class: 'actions' });
+  if (!v.present) actions.append(el('span', { class: 'muted' }, '가상 머신 파일을 찾을 수 없습니다. 외장 디스크 연결을 확인하세요.'));
+  else if (power !== 'running') actions.append(act('start', power === 'suspended' ? '재개' : '시작', 'primary'), power === 'suspended' ? null : act('start_headless', '창 없이 시작'));
+  else {
+    // 창: 창이 있으면 앞으로 가져오고, 창 없이 돌고 있으면 껐다 켜야 한다(도는 VM 에는 창을 붙일 수 없다) — 두 번 눌러 확인
+    const win = (d.state || {}).window;
+    if (win === true) actions.append(act('show_window', 'VM 창 열기'));
+    else if (win === false) actions.append(confirmBtn('창 표시 (다시 시작)', '게스트를 종료하고 창과 함께 다시 시작합니다 — 한 번 더 클릭', (b) => vmAction('show_window', b, v.vmx)));
+    // 게스트 에이전트는 지금 Windows 용뿐이다 — 다른 게스트에는 설치·로그인 버튼을 보이지 않는다
+    if (!isWindows(v)) { /* 호스트 쪽 기능만 */ }
+    else if (!connected) actions.append(act('install', '에이전트 설치', 'primary'), act('login', 'Windows 로그인'));
+    else actions.append(act('install', '에이전트 업데이트'));
+    if (drv) actions.append(act('release', '제어 해제'));
+    actions.append(act('snapshot', '스냅샷 만들기'), act('suspend', '일시 중지'), confirmBtn('종료', '게스트를 종료합니다 — 한 번 더 클릭', (b) => vmAction('stop', b, v.vmx)));
+  }
+  return actions;
 }
 
 function renderVms() {
@@ -254,21 +329,7 @@ function renderVms() {
   if (!vms.length) { box.replaceChildren(el('div', { class: 'card empty' }, el('b', {}, 'VMware Fusion 라이브러리에 가상 머신이 없습니다'), '[진단] 탭에서 Windows 가상 머신을 준비하는 방법을 확인하세요.')); return; }
   box.replaceChildren(...vms.map((v) => {
     const d = state.details[v.vmx] || {};
-    const power = (d.state || {}).power || (v.running ? 'running' : 'off');
-    const connected = isConnected(v);
-    const drv = d.sessions && !d.sessions.error ? d.sessions.driving : null;
-    const act = (action, label, cls = '') => el('button', { class: `btn ${cls}`, onclick: (e) => vmAction(action, e.currentTarget, v.vmx) }, label);
-    const actions = el('div', { class: 'actions' });
-    const current = (currentVm() || {}).vmx === v.vmx;
-    if (v.present && vms.filter((x) => x.present).length > 1) actions.append(current ? el('span', { class: 'chip ok' }, '선택됨') : el('button', { class: 'btn', onclick: () => selectVm(v.vmx) }, '이 가상 머신 선택'));
-    if (!v.present) actions.append(el('span', { class: 'muted' }, '가상 머신 파일을 찾을 수 없습니다. 외장 디스크 연결을 확인하세요.'));
-    else if (power !== 'running') actions.append(act('start', power === 'suspended' ? '재개' : '시작', 'primary'));
-    else {
-      if (!connected) actions.append(act('install', '에이전트 설치', 'primary'), act('login', 'Windows 로그인'));
-      else actions.append(act('install', '에이전트 업데이트'));
-      if (drv) actions.append(act('release', '제어 해제'));
-      actions.append(act('snapshot', '스냅샷 만들기'), act('suspend', '일시 중지'));
-    }
+    const actions = vmActions(v);
     return el('div', { class: 'card' }, el('div', { class: 'vm-title', style: 'margin-bottom:4px' }, v.displayName, vmChips(v, d)), el('div', { class: 'muted mono', style: 'margin-bottom:14px' }, v.vmx), vmFacts(v, d), actions);
   }));
 }
@@ -292,8 +353,16 @@ function renderConnect() {
 
 function renderSettings() {
   const p = state.pre;
-  const c = (p.status || {}).credentials || {};
-  const src = { env: '환경 변수', env_file: '.env 파일', keychain: '키체인', none: null };
+  const cv = currentVm();
+  // 자격 증명은 VM 마다 따로다 — 보고 있는 VM 의 것을 보인다
+  const c = (cv && cv.credentials) || (p.status || {}).credentials || {};
+  const src = { env: '환경 변수', env_file: '.env 파일', keychain: '키체인', keychain_shared: '키체인 (공통 값)', none: null };
+  const win = isWindows(cv);
+  $('credScope').textContent = cv ? `${cv.displayName}의 자격 증명입니다. 가상 머신마다 따로 저장합니다.` : '자격 증명은 가상 머신마다 따로 저장합니다.';
+  $('credUserLabel').textContent = win ? 'Windows 사용자 이름' : '게스트 사용자 이름';
+  $('credPassLabel').textContent = win ? 'Windows 비밀번호' : '게스트 비밀번호';
+  $('credPinRow').hidden = !win;
+  $('credNote').textContent = `빈 칸은 변경하지 않습니다. 저장된 값은 다시 표시되지 않습니다.${win ? ' PIN으로 로그인하는 계정은 PIN만 저장해도 됩니다.' : ''}${c.guest === 'keychain_shared' || c.pin === 'keychain_shared' || c.encryption === 'keychain_shared' ? ' 지금은 이전에 저장한 공통 값을 쓰고 있습니다. 여기서 저장하면 이 가상 머신 전용 값이 됩니다.' : ''}`;
   // 진단과 같은 기준으로 말한다 — 계정만 보고 「저장됨」이라 하면 암호화 비밀번호가 빠진 것을 가린다
   const dc = checkOf('credentials');
   const need = dc && dc.status === 'fail' ? missingCreds(dc) : [];
@@ -353,17 +422,19 @@ async function refresh() {
   if (refreshing || state.fixing) return;
   refreshing = true;
   try {
-    // 점검은 다룰 VM 을 알아야 하므로 목록을 먼저 읽는다
+    // 점검은 VM 마다 따로 한다 — 목록을 먼저 읽고, 있는 VM 전부를 동시에 점검한다
     const pre = await invoke('preflight');
     state.pre = pre;
-    state.doc = await invoke('doctor', { fix: false, desktopShowing: false, vm: vmArg() });
-    renderHero(); renderStepper(); renderDoctor(); renderConnect(); renderSettings(); renderOverviewVm(); renderVms();
-    // 메뉴 막대 메뉴의 첫 줄 — 창을 닫아 두어도 상태를 알 수 있게
-    const bad = errorOf(state.doc) ? null : ((state.doc && state.doc.checks) || []).find((c) => c.status === 'fail');
-    invoke('tray_status', { text: errorOf(state.doc) ? '점검을 실행할 수 없음' : bad ? `조치 필요 — ${(CHECKS[bad.id] || {}).title || bad.title}` : '준비됨' }).catch(() => {});
+    const all = presentVms();
+    if (!all.length) state.doc = await invoke('doctor', { fix: false, desktopShowing: false, vm: null });
+    else {
+      await Promise.all(all.map(async (v) => { state.docs[v.vmx] = await invoke('doctor', { fix: false, desktopShowing: false, vm: v.vmx }); }));
+      state.doc = state.docs[vmArg()] || null;
+    }
+    renderAll();
     const vms = ((pre.status || {}).vms || []).filter((v) => v.present);
     await Promise.all(vms.map(async (v) => { state.details[v.vmx] = await invoke('vm_detail', { vm: v.vmx }); }));
-    renderOverviewVm(); renderVms();
+    renderOverviewVm(); renderVms(); renderVmTabs();
   } catch (e) {
     toast(`상태를 확인하지 못했습니다: ${e}`, true);
   }
@@ -386,7 +457,7 @@ document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('clic
 $('creds').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = new FormData(e.target);
-  const r = await busy(e.target.querySelector('button'), () => invoke('save_credentials', { user: f.get('user'), pass: f.get('pass'), pin: f.get('pin'), encryption: f.get('encryption') }));
+  const r = await busy(e.target.querySelector('button'), () => invoke('save_credentials', { vm: vmArg(), user: f.get('user'), pass: f.get('pass'), pin: f.get('pin'), encryption: f.get('encryption') }));
   const err = errorOf(r);
   toast(err || (r.saved.length ? '키체인에 저장했습니다.' : '변경 사항이 없습니다.'), !!err);
   e.target.reset();

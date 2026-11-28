@@ -162,7 +162,7 @@ fn rejection_salt(vmx: &str) -> String {
 }
 /// 지금 설정된 계정이 이 VM 에서 이미 거절당했는가
 pub fn account_rejected(vmx: &str) -> bool {
-    let c = creds::read();
+    let c = creds::read(Some(vmx));
     c.has_account() && std::fs::read_to_string(rejected_marker(vmx)).map(|m| m.trim() == c.account_fingerprint(&rejection_salt(vmx))).unwrap_or(false)
 }
 /// 거절 기록을 지운다 — 사용자가 자격 증명을 다시 저장했을 때(같은 값이어도 다시 시도하게)
@@ -179,13 +179,14 @@ pub fn guest_access(vmx: &str) -> bool {
     if std::env::var("XWARE_TEST_NO_GUEST_ACCOUNT").is_ok() {
         return false;
     }
-    creds::read().has_account() && !account_rejected(vmx)
+    creds::read(Some(vmx)).has_account() && !account_rejected(vmx)
 }
 //#endregion
 
 /// `guest` 면 게스트 계정을 함께 넘긴다(게스트 안의 일). vmx 는 args 안에 있다
 pub fn vmrun(args: &[&str], guest: bool, timeout: Duration) -> Res<Call> {
-    let c = creds::read();
+    // 자격 증명은 VM 마다 따로다 — 어느 VM 인지는 인자의 .vmx 로 안다(`list` 처럼 VM 이 없는 호출은 공통 계정)
+    let c = creds::read(args.iter().find(|a| a.ends_with(".vmx")).copied());
     let mut cmd = Command::new(VMRUN);
     cmd.args(["-T", "fusion"]);
     match &c.encryption_pass {
@@ -251,6 +252,15 @@ pub fn running() -> Res<Vec<String>> {
 
 pub fn is_running(vmx: &str) -> Res<bool> {
     Ok(running()?.iter().any(|v| v == vmx))
+}
+
+/// 도는 VM 에 Fusion 창이 있는가. 실측(2026-11-28, Fusion 26.0.1): VM 프로세스(vmware-vmx)의 인자가
+/// Fusion 앱이 켠 것은 `name=VMware Fusion;`, vmrun 이 창 없이 켠 것은 `name=vmrun;` 이다. 찾지 못하면 None
+pub fn has_window(vmx: &str) -> Option<bool> {
+    let out = Command::new("/bin/ps").args(["-axo", "command"]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.contains("vmware-vmx") && l.trim_end().ends_with(vmx))?;
+    Some(line.contains("name=VMware Fusion;"))
 }
 
 pub fn snapshots(vmx: &str) -> Res<Vec<String>> {

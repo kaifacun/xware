@@ -159,3 +159,14 @@ main { overflow-y: auto; padding: 26px 30px 40px; }
 @keyframes fade { from { opacity: 0; transform: translateY(3px); } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 @keyframes shimmer { to { background-position: -200% 0; } }
+
+/* 가상 머신 탭 — 여러 VM 이 동시에 준비·제어될 수 있다. 탭은 「어느 VM 을 볼지」만 고른다 */
+.vm-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.vm-tabs button { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 9px; border: 1px solid var(--line); background: transparent; color: var(--dim); font: inherit; font-weight: 600; font-size: 12.5px; cursor: pointer; }
+.vm-tabs button.active { background: var(--panel); color: inherit; box-shadow: var(--shadow); border-color: transparent; }
+.vm-tabs .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+.vm-tabs .dot.ok { background: var(--ok); }
+.vm-tabs .dot.bad { background: var(--bad); }
+.vm-tabs .dot.busy { background: var(--accent); }
+.hero.info .hero-icon { background: var(--line2); color: var(--dim); }
+.btn.danger { border-color: var(--bad); color: var(--bad); background: var(--bad-soft); }

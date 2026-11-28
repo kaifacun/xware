@@ -189,6 +189,10 @@ fn act(action: String, vm: String) -> Value {
     let a = json!({ "vm": vm });
     match action.as_str() {
         "start" => call_tool("vm_start", &a, None),
+        "start_headless" => call_tool("vm_start", &json!({ "vm": vm, "gui": false }), None),
+        // 창 표시: 꺼져 있으면 창과 함께 켜고, 창이 있으면 앞으로, 창 없이 돌면 (사용자가 버튼을 두 번 눌러 확인했으므로) 껐다 켠다
+        "show_window" => call_tool("vm_show_window", &json!({ "vm": vm, "restart": true }), None),
+        "stop" => call_tool("vm_stop", &a, None),
         "suspend" => call_tool("vm_suspend", &a, None),
         "install" => call_tool("agent_install", &json!({ "vm": vm, "autostart": true }), None),
         // 사람이 화면을 보고 누른 것이다 — 로그인 화면이라는 확인으로 넘긴다(열린 바탕화면이 보이면 도구가 그래도 거절한다)
@@ -203,13 +207,14 @@ fn act(action: String, vm: String) -> Value {
 }
 
 #[tauri::command(async)]
-fn save_credentials(user: String, pass: String, pin: String, encryption: String) -> Value {
+fn save_credentials(vm: Option<String>, user: String, pass: String, pin: String, encryption: String) -> Value {
+    // vm: 설정 화면에서 선택된 VM. 자격 증명은 그 VM 의 것으로 저장한다(VM 이 없을 때만 공통 계정)
     let mut saved = Vec::new();
     for (account, value) in [("guest-user", &user), ("guest-pass", &pass), ("guest-pin", &pin), ("encryption-pass", &encryption)] {
         if value.is_empty() {
             continue;
         }
-        if let Err(e) = creds::save(account, value) {
+        if let Err(e) = creds::save(vm.as_deref(), account, value) {
             return json!({ "error": "keychain_failed", "message": e });
         }
         saved.push(account);
@@ -218,7 +223,7 @@ fn save_credentials(user: String, pass: String, pin: String, encryption: String)
     if saved.iter().any(|a| matches!(*a, "guest-user" | "guest-pass")) {
         xware_host::fusion::clear_rejections();
     }
-    let c = creds::read();
+    let c = creds::read(vm.as_deref());
     json!({ "saved": saved, "guest": c.guest_source, "pin": c.pin_source, "encryption": c.encryption_source })
 }
 

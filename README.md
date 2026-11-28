@@ -45,7 +45,7 @@ Why the agent dials out instead of listening: measured on a stock setup, a liste
 
 **Desktop** (through the agent, tens to hundreds of ms): `desktop_info` `windows` `scene` `screenshot` `observe` `read_text` `wait_for` `focus` `click` `hover` `scroll` `drag` `type_text` `press_key` `window_set` `launch` `clipboard_get` `clipboard_set` `file_put` `file_get` `file_list` `record_start` `record_stop` `record_status` `agent_bench` `sessions` `release`
 
-**Host** (from outside the VM): `host_status` `vm_state` `vm_start` `vm_stop` `vm_suspend` `vm_screenshot` `vm_key` `vm_type` `vm_login` `snapshot_list` `snapshot_create` `snapshot_revert` `snapshot_delete` `agent_install`
+**Host** (from outside the VM): `host_status` `vm_state` `vm_start` `vm_show_window` `vm_stop` `vm_suspend` `vm_screenshot` `vm_key` `vm_type` `vm_login` `snapshot_list` `snapshot_create` `snapshot_revert` `snapshot_delete` `agent_install`
 
 Built so that a model needs **one turn per step**:
 

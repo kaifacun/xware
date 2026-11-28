@@ -28,6 +28,7 @@
     <section class="page active" id="page-overview">
       <div class="page-head"><div><h1>개요</h1><p>AI 에이전트가 가상 머신을 조작할 준비가 되었는지 한눈에 확인합니다.</p></div>
         <button class="btn ghost" id="refreshBtn"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 11-3-6"/><path d="M20 4v5h-5"/></svg>새로고침</button></div>
+      <div class="vm-tabs" hidden></div>
       <div class="hero" id="hero"><div class="skeleton" style="height:76px"></div></div>
       <div class="stepper" id="stepper"></div>
       <div class="grid2">
@@ -47,6 +48,7 @@
     <section class="page" id="page-doctor">
       <div class="page-head"><div><h1>진단</h1><p>필요한 구성 요소를 순서대로 점검하고, 가능한 항목은 자동으로 해결합니다.</p></div>
         <div class="row-gap"><button class="btn ghost" id="doctorRun">다시 점검</button><button class="btn primary" id="doctorFix">자동 해결</button></div></div>
+      <div class="vm-tabs" hidden></div>
       <div id="doctorList"><div class="skeleton" style="height:320px"></div></div>
       <div class="hint">터미널에서도 실행할 수 있습니다: <code>xware-mcp doctor --fix</code></div>
     </section>
@@ -78,12 +80,14 @@
       <div class="page-head"><div><h1>설정</h1><p>자격 증명은 이 Mac의 키체인에만 저장되며 AI 에이전트에게 전달되지 않습니다.</p></div></div>
       <div class="card">
         <div class="card-head"><h2>자격 증명</h2><span class="chip" id="credChip"></span></div>
+        <p class="muted" id="credScope">자격 증명은 가상 머신마다 따로 저장합니다.</p>
+        <div class="vm-tabs" hidden></div>
         <form id="creds" class="form">
-          <label>Windows 사용자 이름<input name="user" autocomplete="off" placeholder="변경할 때만 입력"></label>
-          <label>Windows 비밀번호<input name="pass" type="password" autocomplete="off" placeholder="변경할 때만 입력"></label>
-          <label>Windows PIN<input name="pin" type="password" autocomplete="off" placeholder="PIN으로 로그인하는 경우 (예: Microsoft 계정)"></label>
+          <label><span id="credUserLabel">게스트 사용자 이름</span><input name="user" autocomplete="off" placeholder="변경할 때만 입력"></label>
+          <label><span id="credPassLabel">게스트 비밀번호</span><input name="pass" type="password" autocomplete="off" placeholder="변경할 때만 입력"></label>
+          <label id="credPinRow">Windows PIN<input name="pin" type="password" autocomplete="off" placeholder="PIN으로 로그인하는 경우 (예: Microsoft 계정)"></label>
           <label>VM 암호화 비밀번호<input name="encryption" type="password" autocomplete="off" placeholder="암호화된 VM인 경우"></label>
-          <div class="form-foot"><span class="muted">빈 칸은 변경하지 않습니다. 저장된 값은 다시 표시되지 않습니다. PIN으로 로그인하는 계정은 PIN만 저장해도 됩니다.</span><button class="btn primary" type="submit">키체인에 저장</button></div>
+          <div class="form-foot"><span class="muted" id="credNote">빈 칸은 변경하지 않습니다. 저장된 값은 다시 표시되지 않습니다.</span><button class="btn primary" type="submit">키체인에 저장</button></div>
         </form>
       </div>
       <div class="card">

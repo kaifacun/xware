@@ -186,6 +186,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "host_status", title: "Host status", description: "Report what is on this Mac: whether VMware Fusion is installed and its version, the vmrun version, every virtual machine in the Fusion library (path, name, vmKey, whether its file is present, whether it is running, whether an agent token exists for it), hub (the long-lived X Ware process on this Mac that guest agents call in to, with the agents connected to it right now, each naming its vm by vmKey) and where guest credentials come from (env, env_file, keychain or none; never the values). A value that could not be measured is null and comes with a field saying why; null does not mean no.", schema: || json!({ "type": "object", "properties": {}, "additionalProperties": false }) },
     Tool { name: "vm_state", title: "VM state", description: "Report one virtual machine: power (running, suspended or off; vmrun itself reports a suspended VM as not running, so X Ware reads the difference from the .vmx), whether it is encrypted, its snapshot names, network type and, when it runs, the VMware Tools state. guestIp true also asks for the guest IP address, which is slow (measured 17 s). Anything that could not be measured is null with a matching ...Unknown field.", schema: || schema(json!({ "guestIp": { "type": "boolean", "default": false } }), &[]) },
     Tool { name: "vm_start", title: "Start VM", description: "Power on or resume a virtual machine and wait for vmrun to return. alreadyRunning true means nothing was sent. Returning does not mean Windows has booted, that anyone is logged in or that the agent is up: desktop_info answers once it is. How long a boot or a resume takes has not been measured.", schema: || schema(json!({ "gui": { "type": "boolean", "default": true, "description": "true starts it with a window (through the VMware Fusion app when vmrun refuses); false runs it headless. The result's window field says which happened." } }), &[]) },
+    Tool { name: "vm_show_window", title: "Show VM window", description: "Give a person the VM's window in VMware Fusion. A VM that is off is started with a window. A running VM that has a window is brought to the front. A running VM without a window cannot get one while it runs (measured), so this fails with restart_required unless restart is true, which shuts the guest down (soft) and starts it again with a window: unsaved work in the guest is lost and the guest stops at the sign-in screen. vm_state reports window true or false for a running VM.", schema: || schema(json!({ "restart": { "type": "boolean", "default": false, "description": "Allow shutting the guest down and starting it again when it runs without a window." } }), &[]) },
     Tool { name: "vm_stop", title: "Stop VM", description: "Shut a virtual machine down. mode is passed to vmrun as is: soft is its guest shutdown and hard is its power-off. X Ware has run neither yet, so how each treats unsaved work in the guest is not measured. Recorded before it is sent. Prefer vm_suspend when you only want it out of the way.", schema: || schema(json!({ "mode": { "type": "string", "enum": ["soft", "hard"], "default": "soft" } }), &[]) },
     Tool { name: "vm_suspend", title: "Suspend VM", description: "CAUTION, measured: after a suspended VM is resumed, the outside keyboard (vm_key, vm_type, vm_login) no longer reaches the guest until the guest is restarted, so a UAC prompt or a locked screen cannot be handled after a resume. Prefer leaving the VM running. Suspend a virtual machine to disk; vm_start resumes it where it was. Measured once: 28 s for a 4 GB guest. X Ware has not sent this itself yet.", schema: || schema(json!({}), &[]) },
     Tool { name: "vm_screenshot", title: "Screenshot from outside the VM", description: "Capture the VM's display from the host, without the agent (about 1 s). It shows what the agent cannot see: a UAC prompt on the secure desktop, the lock screen, the sign-in screen, a boot screen. Use the desktop screenshot tool for normal work (it is ten times faster); it falls back to this picture by itself when the agent cannot capture.", schema: || schema(json!({ "maxWidth": { "type": "integer", "minimum": 320, "maximum": 4096, "default": 1280 } }), &[]) },
@@ -339,16 +340,20 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
 
         //#region vmrun 으로 가는 것
         "host_status" => {
-            let c = creds::read();
+            let c = creds::read(None);
             let running = fusion::running();
             let vms: Vec<Value> = fusion::inventory()
                 .into_iter()
                 .map(|v| {
+                    // 자격 증명은 VM 마다 따로다. 값이 아니라 출처 이름만 싣는다
+                    let vc = creds::read(Some(&v.vmx));
                     json!({
                         "vmx": v.vmx, "displayName": v.display_name, "present": v.present,
                         "running": running.as_ref().ok().map(|r| r.contains(&v.vmx)),
                         "vmKey": store::vm_key(&v.vmx),
                         "agentTokenPresent": agent::token(&v.vmx).is_some(),
+                        "guestOS": fusion::vmx_value(&v.vmx, "guestOS"),
+                        "credentials": { "guest": vc.guest_source, "pin": vc.pin_source, "encryption": vc.encryption_source },
                     })
                 })
                 .collect();
@@ -377,6 +382,8 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
                 out.insert("powerUnknown".into(), format!("{}: {}", e.code, e.message).into());
             }
             out.insert("encrypted".into(), fusion::is_encrypted(&vm.vmx).into());
+            // 창이 있는가(도는 VM 만). 알 수 없으면 null
+            out.insert("window".into(), if matches!(running, Ok(true)) { fusion::has_window(&vm.vmx).map(Value::from).unwrap_or(Value::Null) } else { Value::Null });
             measured(&mut out, "snapshots", fusion::snapshots(&vm.vmx));
             out.insert("network".into(), fusion::vmx_value(&vm.vmx, "ethernet0.connectionType").into());
             out.insert("guestOS".into(), fusion::vmx_value(&vm.vmx, "guestOS").into());
@@ -394,6 +401,26 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
                 return plain(json!({ "started": false, "alreadyRunning": true }));
             }
             start_vm(&vm.vmx, args.get("gui").and_then(|v| v.as_bool()).unwrap_or(true))
+        }
+        "vm_show_window" => {
+            let vm = resolve(&args)?;
+            if !fusion::is_running(&vm.vmx)? {
+                return start_vm(&vm.vmx, true);
+            }
+            let open = |vmx: &str| std::process::Command::new("/usr/bin/open").args(["-a", fusion::FUSION_APP, vmx]).status().map(|s| s.success()).unwrap_or(false);
+            if fusion::has_window(&vm.vmx) == Some(true) {
+                return plain(json!({ "window": true, "restarted": false, "broughtToFront": open(&vm.vmx) }));
+            }
+            // 창 없이 도는 VM 에는 창을 붙일 수 없다(실측: Fusion 을 다시 열어도, vmx 를 열어도 붙지 않았다) — 껐다 켜야 한다
+            if !args.get("restart").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return Err(Fail::new("restart_required", "This virtual machine runs without a window, and a window cannot be attached to a running one (measured). Pass restart: true to shut the guest down and start it again with a window: unsaved work in the guest is lost, and after the boot it stops at the sign-in screen."));
+            }
+            irreversible("vm_show_window", &vm.vmx, "restart", || fusion::vmrun(&["stop", &vm.vmx, "soft"], false, POWER))?;
+            let mut out = start_vm(&vm.vmx, true)?;
+            if let Some(m) = out.result.as_object_mut() {
+                m.insert("restarted".into(), true.into());
+            }
+            Ok(out)
         }
         "vm_stop" => {
             let vm = resolve(&args)?;
@@ -557,7 +584,10 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
     let guest_os = fusion::vmx_value(&vm.vmx, "guestOS").unwrap_or_default();
     let network = fusion::vmx_value(&vm.vmx, "ethernet0.connectionType").unwrap_or_default();
     if !guest_os.to_lowercase().contains("windows") {
-        out.push(with_fix(check("vm", "Virtual machine", "fail", format!("{:?} runs {guest_os}, and X Ware has a guest agent for Windows only so far.", vm.display_name)), "user", &["Use a Windows virtual machine. Power and snapshot tools still work for this one; the desktop tools do not.".into()]));
+        let mut c = with_fix(check("vm", "Virtual machine", "fail", format!("{:?} runs {guest_os}, and X Ware has a guest agent for Windows only so far.", vm.display_name)), "user", &["Use a Windows virtual machine for the desktop tools. For this one the host-side tools still work: vm_start, vm_stop, vm_suspend, vm_screenshot, vm_key, vm_type and the snapshot tools.".into()]);
+        // 화면이 「고장」이 아니라 「아직 지원하지 않는 게스트」로 말할 수 있게
+        c["unsupportedOs"] = true.into();
+        out.push(c);
         skip(&mut out, &REST[1..], "No guest agent for this operating system.");
         return out;
     }
@@ -569,7 +599,7 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
     //#endregion
 
     //#region 3. 자격 증명
-    let cr = creds::read();
+    let cr = creds::read(Some(&vm.vmx));
     // 필요한 것: (암호화된 VM 이면) 암호화 비밀번호, 그리고 로그인 화면에서 칠 것 하나 — Windows PIN 이나 비밀번호.
     // 사용자 이름+비밀번호가 있고 VMware 가 받아 주면 vmrun 으로 설치·점검한다. 없거나 거절당하면(예: PIN 으로 들어가는
     // Microsoft 계정) 키보드로 한다 — 그래서 PIN 만 있어도 된다
@@ -634,8 +664,20 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
     //#endregion
 
     //#region 5. VMware Tools
-    let tools = std::env::var("XWARE_TEST_TOOLS_STATE").unwrap_or_else(|_| fusion::vmrun(&["checkToolsState", &vm.vmx], false, Duration::from_secs(30)).map(|c| c.stdout.trim().to_string()).unwrap_or_else(|e| e.message));
+    let tools_state = || std::env::var("XWARE_TEST_TOOLS_STATE").unwrap_or_else(|_| fusion::vmrun(&["checkToolsState", &vm.vmx], false, Duration::from_secs(30)).map(|c| c.stdout.trim().to_string()).unwrap_or_else(|e| e.message));
     let tools_forced = std::env::var("XWARE_TEST_TOOLS_STATE").is_ok();
+    let mut tools = tools_state();
+    // 고치는 중이면 부팅을 기다린다: 방금 켠(또는 다른 곳에서 방금 다시 시작한) 게스트는 Tools 가 뜨기까지 수십 초가 걸린다.
+    // 실측(2026-11-28): 창과 함께 다시 시작한 직후의 doctor fix 가 여기서 곧바로 실패로 끝났다
+    if fix && !tools_forced {
+        for _ in 0..30 {
+            if tools == "running" || agent_here(server, &vm.vmx) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(3));
+            tools = tools_state();
+        }
+    }
     // 허브가 방금 떴으면 도는 에이전트가 아직 다시 걸지 않았을 수 있다(5초 안에 건다) — 섣불리 「끊겼다」고 하지 않는다
     let mut connected = agent_here(server, &vm.vmx);
     for _ in 0..14 {
@@ -900,7 +942,7 @@ fn agent_sees_lock(server: &mut Server, vmx: &str) -> Option<bool> {
 /// 잠금·로그인 화면에서 설정된 사용자로 들어간다. PIN 이나 비밀번호는 맥의 자격증명 저장소에서 읽어 바깥 키보드로 친다
 fn login(server: &mut Server, args: &Value) -> Res<Output> {
     let vm = resolve(args)?;
-    let c = creds::read();
+    let c = creds::read(Some(&vm.vmx));
     let (secret, is_pin) = c.sign_in_secret().map(|(s, p)| (s.to_string(), p)).ok_or_else(|| Fail::new("guest_credentials_missing", "No Windows PIN or password is configured. Set one in the X Ware app (Settings), or as XWARE_VM_PIN or XWARE_VM_PASS."))?;
     if secret.chars().any(|ch| mks::usage_for_char(ch).is_none() || ch == '\n' || ch == '\t') {
         return Err(Fail::new("untypable_text", "The configured Windows PIN or password holds a character that is not on a US keyboard, so the outside keyboard cannot type it. Nothing was typed."));
