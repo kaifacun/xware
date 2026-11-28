@@ -161,7 +161,7 @@ const TOOLS: &[Tool] = &[
     //#region 접근성이 못 닿는 곳과 손 밖의 일
     Tool { name: "read_text", title: "Read text off the screen (OCR)", description: "Read the text visible in a region, a window, or the whole screen with the OCR that ships in Windows, and get each line with the screen coordinates of its centre, ready for click. This is the way into windows that expose nothing through accessibility. With query, only lines containing it come back and x, y point at the matching words themselves. Small areas (under a megapixel) are enlarged before reading. It reads only the languages listed in languages; text in another language comes out wrong or empty. Reading a full 2152x1352 screen takes a few hundred ms.", schema: || schema(json!({ "exact": { "type": "boolean", "default": false, "description": "Linux guests: read the letters as seen, without dictionary correction. Use for names, codes and numbers." }, "expect": { "type": "array", "items": { "type": "string" }, "description": "Linux guests: words likely to appear (for example the names you are looking for); helps the recognizer choose them. Ignored with exact." }, "verify": { "type": "boolean", "default": false, "description": "Linux guests: read twice (with and without dictionary correction) and add agrees to each line." }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "window": { "description": "\"foreground\" or a window handle. Not together with region." }, "query": { "type": "string" }, "language": { "type": "string", "description": "Recognizer language tag such as ko or en-US, one of languages. Omit for the user's language. One language per read: read Korean text with ko." } }), &[]) },
     Tool { name: "clipboard_get", title: "Read the clipboard", description: "Return the text on the guest's clipboard, or null when it holds no text. Pair it with press_key c + ctrl to read a selection exactly, which is more reliable than reading it off a picture. The clipboard may hold something the user copied: read it when the task needs it.", schema: || schema(json!({}), &[]) },
-    Tool { name: "detect", title: "Find things to press by looking at the picture", description: "An extra pair of eyes for screens that expose nothing: it looks at a picture of the guest screen on the Mac and returns what LOOKS operable, as numbered targets with exact screen coordinates and sizes, plus (with marks, the default) the picture with those numbers drawn on it. It combines two readings: lines of text (OCR, role text) and shapes found by following outlines (kind input, button, checkbox, icon or box). So it also finds what scene cannot name: icon-only buttons, empty input fields, checkboxes, controls in custom-drawn apps, games, remote screens, and any Linux guest. Then act by number: click with target and scene, exactly as with scene. WHEN TO USE IT: when scene (or observe) gives you what you need, use that instead, because those names come from the app itself and are exact; reach for detect when the thing you want has no text or the window exposes nothing. WHAT IT IS NOT: the shapes come from rules about outlines, not from a trained model. Positions and sizes are measured; kind is a guess from the shape (a framed wide rectangle is called input or button, a small square checkbox, a small blob icon) and can be wrong, and things with no visible outline (flat text buttons, borderless fields) are missed. Decorative pictures can show up as icons. So look at the marked picture to see which number sits on the thing you mean before you click. name is the text found inside the shape, empty when there is none. region limits the search, kinds keeps only some kinds, query keeps targets whose name contains the words, text false leaves the text lines out and returns shapes only. The scene number it returns goes stale like any other: call it again after the screen changes.", schema: || schema(json!({ "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "kinds": { "type": "array", "items": { "type": "string", "enum": ["text", "input", "button", "checkbox", "icon", "box"] } }, "query": { "type": "string" }, "text": { "type": "boolean", "default": true, "description": "Include lines of text as targets." }, "marks": { "type": "boolean", "default": true, "description": "Attach the picture with the numbers drawn on it." }, "maxTargets": { "type": "integer", "minimum": 1, "maximum": 400, "default": 120 } }), &[]) },
+    Tool { name: "detect", title: "Find things to press by looking at the picture", description: "An extra pair of eyes for screens that expose nothing: it looks at a picture of the guest screen on the Mac and returns what LOOKS operable, as numbered targets with exact screen coordinates and sizes, plus (with marks, the default) the picture with those numbers drawn on it. It combines two readings: lines of text (OCR, role text) and shapes found by following outlines (kind input, button, checkbox, icon or box). So it also finds what scene cannot name: icon-only buttons, empty input fields, checkboxes, controls in custom-drawn apps, games, remote screens, and any Linux guest. Then act by number: click with target and scene, exactly as with scene. WHEN TO USE IT: when scene (or observe) gives you what you need, use that instead, because those names come from the app itself and are exact; reach for detect when the thing you want has no text or the window exposes nothing. WHAT IT IS NOT: the shapes come from rules about outlines, not from a trained model. Positions and sizes are measured; kind is a guess from the shape (a framed wide rectangle is called input or button, a small square checkbox, a small blob icon) and can be wrong, and things with no visible outline (flat text buttons, borderless fields) are missed. Decorative pictures can show up as icons. So look at the marked picture to see which number sits on the thing you mean before you click. name is the text found inside the shape, empty when there is none (inside an input it is the placeholder or the current value). label, given for input and checkbox, is the nearest short text beside it (left of or above an input, right of a checkbox), paired by position, so check it against the picture; query matches name or label, so query \"email\" with kinds [\"input\"] finds the field labelled Email. region limits the search, kinds keeps only some kinds, query keeps targets whose name contains the words, text false leaves the text lines out and returns shapes only. The scene number it returns goes stale like any other: call it again after the screen changes.", schema: || schema(json!({ "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "kinds": { "type": "array", "items": { "type": "string", "enum": ["text", "input", "button", "checkbox", "icon", "box"] } }, "query": { "type": "string" }, "text": { "type": "boolean", "default": true, "description": "Include lines of text as targets." }, "marks": { "type": "boolean", "default": true, "description": "Attach the picture with the numbers drawn on it." }, "maxTargets": { "type": "integer", "minimum": 1, "maximum": 400, "default": 120 } }), &[]) },
     Tool { name: "text_locate", title: "Find text on screen", description: "Find where a piece of visible text is on the guest screen and get the exact box of just those characters: start (the left edge of the first character) and end (the right edge of the last one) in screen pixels, the box, and the line it was found in. Works in any app and on any guest, because it reads a picture of the screen on the Mac (OCR, Korean and English): it does not need the app to expose anything. Use it before selecting, clicking inside a sentence, or dragging from one word to another. Matching ignores case; give the text as it appears. Several matches come back top to bottom; region narrows the search. OCR can misread, so a text that is on screen can fail to match: try a shorter, plainer piece of it. The boxes come from the recognizer and are close but not pixel-exact.", schema: || schema(json!({ "query": { "type": "string" }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "exact": { "type": "boolean", "default": false, "description": "Read without dictionary correction (names, codes)." } }), &["query"]) },
     Tool { name: "select_text", title: "Select text on screen", description: "Select a piece of visible text the way a person does and prove what got selected. It finds the text (as text_locate does), clicks at its start, shift-clicks at its end, copies the selection and compares it with what you asked for; when it is off by a character or two it fixes the end with Shift+Left or Shift+Right or re-places the start, up to three times, and then puts the clipboard back. The result carries selected (true only when the copied text equals the query, ignoring case and spacing), expected, actual, method and corrections. The selection is left in place, so the next key acts on it (typing replaces it, Delete removes it, Ctrl+C copies it). occurrence picks which match when the text appears more than once (1 is the first, top to bottom). It needs an app where a click places the caret, Shift+click extends the selection and Ctrl+C copies: editors, documents, plain text on a web page. CAUTION: it CLICKS on the text, so on a link, a button, a tab or a menu item that click activates it (a link navigates away) instead of selecting; use it only on text that is not itself clickable. It does not work in a terminal (Ctrl+C interrupts there) or on text that cannot be selected.", schema: || schema(json!({ "query": { "type": "string" }, "occurrence": { "type": "integer", "minimum": 1, "default": 1 }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "exact": { "type": "boolean", "default": false } }), &["query"]) },
     Tool { name: "paste_text", title: "Paste text", description: "Put text into whatever has keyboard focus by pasting it: the fastest way to enter anything longer than a few words, and exact for Korean and other non-Latin text in any app. One call puts the text on the guest's clipboard, presses the paste shortcut and then puts the previous clipboard text back. It takes a fraction of a second whatever the length (type_text takes tens of milliseconds a character). Use type_text instead when the target reacts to each keystroke (search-as-you-type, games, password fields that refuse pasting) and for short text. terminal true pastes with Ctrl+Shift+V, which Linux terminals need. A newline in the text is pasted as a newline, so in a chat box or a shell it may send or run what you pasted: check where the focus is. Sent, not confirmed: look at the screen.", schema: || schema(merge(json!({ "text": { "type": "string", "maxLength": 200000 }, "terminal": { "type": "boolean", "default": false, "description": "Paste with Ctrl+Shift+V (Linux terminals)." }, "restoreClipboard": { "type": "boolean", "default": true } }), after_props()), &["text"]) },
@@ -1430,7 +1430,7 @@ fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Out
     let shapes = pixels::detect(&picture, &text_boxes);
     let shapes_ms = started.elapsed().as_millis() as u64;
     //#region 한 목록으로: 모양(안에 든 글을 이름으로) + 글줄(모양 안에 통째로 든 줄은 그 모양이 대신한다)
-    struct Item { kind: &'static str, name: String, b: Box4, score: f64 }
+    struct Item { kind: &'static str, name: String, label: String, b: Box4, score: f64 }
     let mut items: Vec<Item> = Vec::new();
     let mut used = vec![false; lines.len()];
     for s in &shapes {
@@ -1450,12 +1450,20 @@ fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Out
                 }
             }
         }
-        items.push(Item { kind: s.kind, name, b: s.rect, score: (s.score as f64 * 100.0).round() / 100.0 });
+        items.push(Item { kind: s.kind, name, label: String::new(), b: s.rect, score: (s.score as f64 * 100.0).round() / 100.0 });
     }
+    //#region 라벨 짝짓기: 입력 칸은 왼쪽·위의 글, 체크박스는 오른쪽(없으면 왼쪽)의 글. 다른 모양이 품은 글은 라벨이 아니다
+    let free: Vec<(Box4, &str)> = (0..lines.len()).filter(|&i| !used[i] && lines[i].text.chars().count() <= 48 && lines[i].text.chars().filter(|c| c.is_alphanumeric()).count() >= 2).map(|i| (text_boxes[i], lines[i].text.as_str())).collect();
+    for it in items.iter_mut() {
+        if let Some(label) = label_for(it.kind, it.b, &free) {
+            it.label = label;
+        }
+    }
+    //#endregion
     if args.get("text").and_then(|v| v.as_bool()).unwrap_or(true) {
         for (i, l) in lines.iter().enumerate() {
             if !used[i] {
-                items.push(Item { kind: "text", name: l.text.clone(), b: text_boxes[i], score: (l.confidence as f64 * 100.0).round() / 100.0 });
+                items.push(Item { kind: "text", name: l.text.clone(), label: String::new(), b: text_boxes[i], score: (l.confidence as f64 * 100.0).round() / 100.0 });
             }
         }
     }
@@ -1464,7 +1472,7 @@ fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Out
     let words: Vec<String> = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
     let max = args.get("maxTargets").and_then(|v| v.as_u64()).unwrap_or(120) as usize;
     let total = items.len();
-    items.retain(|it| kinds.as_ref().map(|k| k.iter().any(|x| x == it.kind)).unwrap_or(true) && words.iter().all(|w| it.name.to_lowercase().contains(w)));
+    items.retain(|it| kinds.as_ref().map(|k| k.iter().any(|x| x == it.kind)).unwrap_or(true) && words.iter().all(|w| it.name.to_lowercase().contains(w) || it.label.to_lowercase().contains(w)));
     items.truncate(max);
     //#endregion
     let (sx, sy) = (rw / iw, rh / ih);
@@ -1474,7 +1482,7 @@ fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Out
     for (i, it) in items.iter().enumerate() {
         let (cx, cy) = it.b.center();
         let (px, py) = ((rx + cx as f64 * sx).round() as i64, (ry + cy as f64 * sy).round() as i64);
-        rows.push(json!([i + 1, it.kind, it.name, px, py, (it.b.w as f64 * sx).round() as i64, (it.b.h as f64 * sy).round() as i64, it.score]));
+        rows.push(json!([i + 1, it.kind, it.name, px, py, (it.b.w as f64 * sx).round() as i64, (it.b.h as f64 * sy).round() as i64, it.score, it.label]));
         points.push((px, py));
         *counts.entry(it.kind).or_default() += 1;
     }
@@ -1493,13 +1501,53 @@ fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Out
         result: json!({
             "scene": id, "screen": { "x": rx as i64, "y": ry as i64, "w": rw as i64, "h": rh as i64 },
             "image": if marks { json!({ "w": picture.w, "h": picture.h, "screenPxPerImagePx": sx }) } else { Value::Null },
-            "targetColumns": ["n", "kind", "name", "x", "y", "w", "h", "score"], "targets": rows,
+            "targetColumns": ["n", "kind", "name", "x", "y", "w", "h", "score", "label"], "targets": rows,
             "counts": { "found": total, "listed": rows.len(), "byKind": counts },
             "pictureFrom": source, "elapsedMs": started.elapsed().as_millis() as u64, "lookMs": shapes_ms,
-            "note": "x, y are the centre in screen pixels; w, h the size. text targets were read by OCR (score is the recognizer's coarse confidence). The other kinds were found by following outlines in the picture: position and size are measured, kind is a guess from the shape, and score says how clearly the outline frames it. Match the number to the thing you mean in the marked picture before clicking. Click with target and scene.",
+            "note": "x, y are the centre in screen pixels; w, h the size. text targets were read by OCR (score is the recognizer's coarse confidence). The other kinds were found by following outlines in the picture: position and size are measured, kind is a guess from the shape, and score says how clearly the outline frames it. label (input and checkbox only) is the nearest short text beside it: left of or above an input, right of a checkbox. It is paired by position, so it is a guess; name is the text inside the shape (for an input that is its placeholder or its current value, the picture cannot tell which). Match the number to the thing you mean in the marked picture before clicking. Click with target and scene.",
         }),
         image,
     })
+}
+
+/// 입력 칸·체크박스 옆의 글을 라벨로 고른다. 위치만 보고 고르므로 어림이다.
+fn label_for(kind: &str, b: xware_host::pixels::Box4, texts: &[(xware_host::pixels::Box4, &str)]) -> Option<String> {
+    let mut best: Option<(f64, usize)> = None;
+    let offer = |best: &mut Option<(f64, usize)>, cost: f64, i: usize| {
+        if best.map(|(c, _)| cost < c).unwrap_or(true) {
+            *best = Some((cost, i));
+        }
+    };
+    for (i, (t, _)) in texts.iter().enumerate() {
+        let line = t.h.max(8) as f64;
+        let mid = t.y + t.h / 2;
+        let same_row = mid >= b.y && mid <= b.y + b.h;
+        match kind {
+            "input" => {
+                let left_gap = (b.x - (t.x + t.w)) as f64;
+                if same_row && left_gap >= -4.0 && left_gap <= line * 10.0 {
+                    offer(&mut best, left_gap.max(0.0), i);
+                }
+                let above_gap = (b.y - (t.y + t.h)) as f64;
+                let starts_near = t.x >= b.x - t.h && t.x <= b.x + b.w / 2;
+                if above_gap >= -2.0 && above_gap <= line * 1.6 && starts_near && t.w as f64 <= b.w as f64 * 1.5 {
+                    offer(&mut best, above_gap.max(0.0) * 4.0 + 20.0, i);
+                }
+            }
+            "checkbox" => {
+                let right_gap = (t.x - (b.x + b.w)) as f64;
+                if same_row && right_gap >= -2.0 && right_gap <= line * 3.0 {
+                    offer(&mut best, right_gap.max(0.0), i);
+                }
+                let left_gap = (b.x - (t.x + t.w)) as f64;
+                if same_row && left_gap >= -2.0 && left_gap <= line * 2.0 {
+                    offer(&mut best, left_gap.max(0.0) + line * 3.0, i);
+                }
+            }
+            _ => return None,
+        }
+    }
+    best.map(|(_, i)| texts[i].1.to_string())
 }
 //#endregion
 

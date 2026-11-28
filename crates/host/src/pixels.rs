@@ -78,6 +78,55 @@ pub fn encode_jpeg(p: &Picture, quality: u8) -> Res<Vec<u8>> {
 }
 //#endregion
 
+//#region 덩어리 안의 테두리 네모 — 압축 잡티나 붙어 있는 라벨 글 때문에 덩어리가 실제 테두리보다 커진 것을 바로잡는다
+/// 덩어리의 점들에서 「거의 꽉 찬 가로줄 둘 + 거의 꽉 찬 세로줄 둘」을 찾아 그 네모를 낸다. 없으면 None.
+/// (실측: JPEG 로 온 화면에서 빈 입력 칸의 덩어리가 위아래로 몇 픽셀씩 번져, 테두리를 따라 윤곽이 없다고 재어져 다 빠졌다)
+fn framed(members: &[usize], w: usize, whole: Box4) -> Option<Box4> {
+    if whole.w < 40 || whole.h < 14 || whole.h > 140 {
+        return None;
+    }
+    let (bw, bh) = (whole.w as usize, whole.h as usize);
+    let mut rows = vec![0u32; bh];
+    for &i in members {
+        rows[i / w - whole.y as usize] += 1;
+    }
+    let need = (bw as f32 * 0.6) as u32;
+    let bottom = rows.iter().rposition(|&c| c >= need)?;
+    // 아래 테두리에서 위로 올라가며 처음 만나는 꽉 찬 줄이 위 테두리다(그 위의 꽉 찬 줄은 붙어 있는 라벨 글줄일 수 있다)
+    let mut top = None;
+    let mut y = bottom.checked_sub(4)?;
+    loop {
+        if rows[y] >= need {
+            top = Some(y);
+            break;
+        }
+        if y == 0 {
+            break;
+        }
+        y -= 1;
+    }
+    let top = top?;
+    if bottom < top + 12 {
+        return None;
+    }
+    let mut cols = vec![0u32; bw];
+    for &i in members {
+        let y = i / w - whole.y as usize;
+        if y >= top && y <= bottom {
+            cols[i % w - whole.x as usize] += 1;
+        }
+    }
+    let need = ((bottom - top + 1) as f32 * 0.6) as u32;
+    let left = cols.iter().position(|&c| c >= need)?;
+    let right = cols.iter().rposition(|&c| c >= need)?;
+    if right < left + 30 {
+        return None;
+    }
+    let found = Box4 { x: whole.x + left as i32, y: whole.y + top as i32, w: (right - left + 1) as i32, h: (bottom - top + 1) as i32 };
+    (found != whole).then_some(found)
+}
+//#endregion
+
 //#region 눈으로 보이는 대상 찾기 — 윤곽(밝기가 바뀌는 자리)을 이어 덩어리로 묶고, 덩어리의 네모를 모양으로 가른다
 #[derive(Clone, Debug)]
 pub struct Found {
@@ -110,6 +159,7 @@ pub fn detect(p: &Picture, texts: &[Box4]) -> Vec<Found> {
     let mut seen = vec![false; w * h];
     let mut boxes: Vec<(Box4, usize)> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
+    let mut members: Vec<usize> = Vec::new();
     for start in 0..w * h {
         if !edge[start] || seen[start] {
             continue;
@@ -117,8 +167,10 @@ pub fn detect(p: &Picture, texts: &[Box4]) -> Vec<Found> {
         seen[start] = true;
         stack.push(start);
         let (mut x0, mut y0, mut x1, mut y1, mut n) = (w, h, 0usize, 0usize, 0usize);
+        members.clear();
         while let Some(i) = stack.pop() {
             let (x, y) = (i % w, i / w);
+            members.push(i);
             x0 = x0.min(x);
             y0 = y0.min(y);
             x1 = x1.max(x);
@@ -138,7 +190,8 @@ pub fn detect(p: &Picture, texts: &[Box4]) -> Vec<Found> {
                 }
             }
         }
-        boxes.push((Box4 { x: x0 as i32, y: y0 as i32, w: (x1 - x0 + 1) as i32, h: (y1 - y0 + 1) as i32 }, n));
+        let whole = Box4 { x: x0 as i32, y: y0 as i32, w: (x1 - x0 + 1) as i32, h: (y1 - y0 + 1) as i32 };
+        boxes.push((framed(&members, w, whole).unwrap_or(whole), n));
     }
     // 네모의 테두리를 따라 윤곽이 얼마나 있는가(0~1) — 테두리 있는 버튼·입력칸을 그림·글자 덩어리와 가른다
     let ring = |b: &Box4| -> f32 {
@@ -197,6 +250,13 @@ pub fn detect(p: &Picture, texts: &[Box4]) -> Vec<Found> {
             gap < need
         })
     };
+    // 안의 글이 왼쪽 끝에 붙어 있고 오른쪽이 넉넉히 비었는가 — 입력 칸의 안내 문구·입력값은 왼쪽에 붙고, 버튼의 글은 가운데에 온다
+    let left_text = |b: &Box4| -> bool {
+        let inside: Vec<&Box4> = texts.iter().filter(|t| b.overlap(t) as f32 >= t.area() as f32 * 0.6).collect();
+        let (Some(x0), Some(x1)) = (inside.iter().map(|t| t.x).min(), inside.iter().map(|t| t.x + t.w).max()) else { return false };
+        let (left, right) = (x0 - b.x, b.x + b.w - x1);
+        left <= 20 && right >= 40 && right >= left * 3
+    };
     let mut out: Vec<Found> = Vec::new();
     for (b, n) in boxes {
         // 너무 작거나(먼지·글자 조각) 화면의 큰 틀(창·패널)은 대상이 아니다
@@ -231,9 +291,9 @@ pub fn detect(p: &Picture, texts: &[Box4]) -> Vec<Found> {
             ("input", r)
         } else if r >= 0.7 && ratio >= 2.5 && (18..=72).contains(&b.h) && f < 0.2 {
             // 글이 들어 있는 가로로 긴 테두리 네모: 입력칸일 수도 버튼일 수도 있다 — 안의 글이 짧으면 버튼으로 본다
-            (if holds_text && b.w < 260 { "button" } else { "input" }, r * 0.9)
+            (if holds_text && !left_text(&b) && b.w < 260 { "button" } else { "input" }, r * 0.9)
         } else if r >= 0.7 && holds_text && b.h <= 80 {
-            ("button", r * 0.85)
+            (if ratio >= 4.0 && (left_text(&b) || b.w >= 400) { "input" } else { "button" }, r * 0.85)
         } else if !holds_text && b.w <= 72 && b.h <= 72 && (0.5..=2.0).contains(&ratio) {
             ("icon", (0.5 + f).min(1.0))
         } else if r >= 0.8 && b.h <= 120 {
