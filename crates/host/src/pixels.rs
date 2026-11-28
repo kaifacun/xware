@@ -71,6 +71,20 @@ pub fn decode(bytes: &[u8]) -> Res<Picture> {
     Ok(Picture { w, h, rgb })
 }
 
+/// 그림의 한 구역만 잘라 낸다. 구역이 그림 밖으로 나가면 겹치는 부분만 남긴다
+pub fn crop(p: &Picture, b: Box4) -> Option<Picture> {
+    let (x0, y0) = (b.x.max(0) as usize, b.y.max(0) as usize);
+    let (x1, y1) = (((b.x + b.w).max(0) as usize).min(p.w), ((b.y + b.h).max(0) as usize).min(p.h));
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let mut rgb = Vec::with_capacity((x1 - x0) * (y1 - y0) * 3);
+    for y in y0..y1 {
+        rgb.extend_from_slice(&p.rgb[(y * p.w + x0) * 3..(y * p.w + x1) * 3]);
+    }
+    Some(Picture { w: x1 - x0, h: y1 - y0, rgb })
+}
+
 pub fn encode_jpeg(p: &Picture, quality: u8) -> Res<Vec<u8>> {
     let mut out = Vec::new();
     jpeg_encoder::Encoder::new(&mut out, quality).encode(&p.rgb, p.w as u16, p.h as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| Fail::new("picture_failed", e.to_string()))?;

@@ -1738,7 +1738,19 @@ fn linux_frame(server: &mut Server, vm: &fusion::Vm, region: Option<&Value>) -> 
             let (_, data) = out.image.ok_or_else(|| Fail::new("capture_failed", "The host capture returned no picture."))?;
             let f = |v: &Value| v.as_f64().unwrap_or(0.0);
             let (w, h) = (f(&out.result["image"]["w"]), f(&out.result["image"]["h"]));
-            Ok((data, (w, h), (0.0, 0.0, f(&out.result["screen"]["w"]).max(w), f(&out.result["screen"]["h"]).max(h)), "host"))
+            let (sw, sh) = (f(&out.result["screen"]["w"]).max(w), f(&out.result["screen"]["h"]).max(h));
+            //#region 구역을 달라고 했으면 호스트 그림에서 그 구역만 잘라 준다(실측: 에이전트 캡처가 잠깐 죽은 사이 구역이 무시되어 화면 전체의 글이 돌아왔다)
+            if let Some(r) = region {
+                let g = |k: &str| r[k].as_f64().unwrap_or(0.0);
+                let (kx, ky) = (w / sw.max(1.0), h / sh.max(1.0));
+                let cut = xware_host::pixels::Box4 { x: (g("x") * kx).round() as i32, y: (g("y") * ky).round() as i32, w: (g("w") * kx).round() as i32, h: (g("h") * ky).round() as i32 };
+                let cropped = base64_decode(&data).and_then(|b| xware_host::pixels::decode(&b).ok()).and_then(|p| xware_host::pixels::crop(&p, cut)).and_then(|p| xware_host::pixels::encode_jpeg(&p, 90).ok().map(|j| (base64(&j), p.w as f64, p.h as f64)));
+                if let Some((d, cw, ch)) = cropped {
+                    return Ok((d, (cw, ch), (cut.x.max(0) as f64 / kx, cut.y.max(0) as f64 / ky, cw / kx, ch / ky), "host"));
+                }
+            }
+            //#endregion
+            Ok((data, (w, h), (0.0, 0.0, sw, sh), "host"))
         }
         Err(e) => Err(e),
     }
