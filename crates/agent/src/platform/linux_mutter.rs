@@ -4,10 +4,12 @@
 //! 세션을 만들고 `org.gnome.Mutter.ScreenCast` 의 모니터 스트림을 묶으면, 권한 창 없이 절대 좌표 포인터·버튼·keysym 글쇠가 들어갔다.
 //! 세션은 **만든 D-Bus 연결이 살아 있는 동안만** 산다 — 그래서 에이전트가 연결을 쥐고 있다.
 //!
-//! 눈은 아직 없다: 화면은 PipeWire 스트림으로만 나오고 그것을 받는 코드를 넣지 않았다. `grab` 은 `capture_failed` 를 내고,
-//! 맥 쪽이 그 이름을 보고 호스트에서 찍는다(실측 0.3초). 창 목록·접근성 나무·OCR·클립보드·녹화도 없다.
+//! 눈: 화면은 PipeWire 스트림으로만 나온다. 게스트에 `gst-launch-1.0` 과 `pipewiresrc` 가 있으면(우분투 데스크톱 기본) 그것을 자식으로 띄워
+//! 날 BGRx 장을 표준 출력으로 받아 최신 장을 쥐고 있는다. 없거나 죽으면 `grab` 은 `capture_failed` 를 내고, 맥 쪽이 호스트에서 찍는다.
+//! 창 목록·접근성 나무·OCR·클립보드·녹화는 없다.
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::io::Read;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -41,12 +43,77 @@ fn derr(e: impl std::fmt::Display) -> OpError {
 struct Session {
     rd: OwnedObjectPath,
     stream: OwnedObjectPath,
+    eyes: Option<Arc<Eyes>>,
 }
+
+/// 화면 스트림을 받는 자식 프로세스와 그것이 낸 최신 장
+struct Eyes {
+    w: i32,
+    h: i32,
+    /// (장, 몇 번째 장인가). 화면이 바뀔 때만 새 장이 온다
+    latest: Arc<Mutex<Option<(Vec<u8>, u64)>>>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+    child: Mutex<std::process::Child>,
+}
+
+impl Drop for Eyes {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.child.lock() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Eyes {
+    /// PipeWire 노드의 장을 날 BGRx 로 받아 오는 GStreamer 파이프라인을 띄운다
+    fn start(node: u32, w: i32, h: i32) -> Option<Eyes> {
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let mut child = std::process::Command::new("gst-launch-1.0")
+            .args(["-q", "pipewiresrc", &format!("path={node}"), "do-timestamp=true", "!", "videoconvert", "!", &format!("video/x-raw,format=BGRx,width={w},height={h}"), "!", "fdsink", "fd=1", "sync=false"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut out = child.stdout.take()?;
+        let latest: Arc<Mutex<Option<(Vec<u8>, u64)>>> = Arc::new(Mutex::new(None));
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (l, a) = (latest.clone(), alive.clone());
+        let len = (w as usize) * (h as usize) * 4;
+        std::thread::spawn(move || {
+            let mut n = 0u64;
+            loop {
+                let mut buf = vec![0u8; len];
+                if out.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                n += 1;
+                *l.lock().unwrap_or_else(|p| p.into_inner()) = Some((buf, n));
+            }
+            a.store(false, std::sync::atomic::Ordering::Relaxed);
+        });
+        Some(Eyes { w, h, latest, alive, child: Mutex::new(child) })
+    }
+
+    fn ok(&self) -> bool {
+        self.alive.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// 손짓 사이에 이어지는 눈의 기억: 마지막으로 본 장과, 줄곧 움직이는 곳의 기록
+struct Watch {
+    last: Option<Frame>,
+    motion: crate::vision::Motion,
+}
+static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
 
 pub struct MutterDesktop {
     conn: Connection,
     session: Mutex<Option<Session>>,
-    size: (i32, i32),
+    size: Mutex<(i32, i32)>,
     /// 마지막으로 보낸 포인터 자리 — Mutter 는 지금 자리를 돌려주지 않는다
     cursor: Mutex<(i32, i32)>,
 }
@@ -54,7 +121,7 @@ pub struct MutterDesktop {
 impl MutterDesktop {
     pub fn new() -> Result<Self, OpError> {
         let conn = Connection::session().map_err(|e| err("no_session_bus", format!("Could not reach the D-Bus session bus (is this running inside the desktop session?): {e}")))?;
-        let me = Self { conn, session: Mutex::new(None), size: screen_size(), cursor: Mutex::new((0, 0)) };
+        let me = Self { conn, session: Mutex::new(None), size: Mutex::new(screen_size()), cursor: Mutex::new((0, 0)) };
         me.ensure()?;
         Ok(me)
     }
@@ -71,8 +138,28 @@ impl MutterDesktop {
         let mut rec: HashMap<&str, ZValue> = HashMap::new();
         rec.insert("cursor-mode", ZValue::from(1u32));
         let stream: OwnedObjectPath = self.conn.call_method(Some(SC), sc.as_str(), Some(SC_SESSION), "RecordMonitor", &("", rec)).map_err(derr)?.body().deserialize().map_err(derr)?;
+        //#region 눈 — 스트림이 PipeWire 에 올라오면 알려 주는 신호를 Start 전에 듣기 시작한다
+        let (tx, rx) = std::sync::mpsc::channel::<u32>();
+        if let Ok(proxy) = zbus::blocking::Proxy::new(&self.conn, SC, stream.as_str().to_string(), "org.gnome.Mutter.ScreenCast.Stream") {
+            if let Ok(mut signals) = proxy.receive_signal("PipeWireStreamAdded") {
+                std::thread::spawn(move || {
+                    if let Some(node) = signals.next().and_then(|m| m.body().deserialize::<u32>().ok()) {
+                        let _ = tx.send(node);
+                    }
+                });
+            }
+        }
+        //#endregion
         self.conn.call_method(Some(RD), rd.as_str(), Some(RD_SESSION), "Start", &()).map_err(derr)?;
-        Ok(Session { rd, stream })
+        let eyes = rx.recv_timeout(Duration::from_secs(3)).ok().and_then(|node| {
+            // 스트림의 크기를 묻는다. 못 알아내면 커널이 적어 둔 화면 크기를 쓴다
+            let asked: Option<(i32, i32)> = self.conn.call_method(Some(SC), stream.as_str(), Some(PROPS), "Get", &("org.gnome.Mutter.ScreenCast.Stream", "Parameters")).ok().and_then(|m| m.body().deserialize::<OwnedValue>().ok()).and_then(|v| HashMap::<String, OwnedValue>::try_from(v).ok()).and_then(|mut p| p.remove("size")).and_then(|v| <(i32, i32)>::try_from(v).ok());
+            let (w, h) = asked.filter(|(w, h)| *w > 0 && *h > 0).unwrap_or(*self.size.lock().unwrap_or_else(|p| p.into_inner()));
+            let eyes = Eyes::start(node, w, h)?;
+            *self.size.lock().unwrap_or_else(|p| p.into_inner()) = (w, h);
+            Some(Arc::new(eyes))
+        });
+        Ok(Session { rd, stream, eyes })
     }
 
     fn ensure(&self) -> Result<Session, OpError> {
@@ -146,6 +233,13 @@ impl MutterDesktop {
             let _ = self.keysym(sym, false);
         }
     }
+    fn size(&self) -> (i32, i32) {
+        *self.size.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    /// 살아 있는 눈. 세션이 없거나 파이프라인이 죽었으면 None
+    fn eyes(&self) -> Option<Arc<Eyes>> {
+        self.session.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|s| s.eyes.clone()).filter(|e| e.ok())
+    }
     fn cursor(&self) -> Value {
         let (x, y) = *self.cursor.lock().unwrap_or_else(|p| p.into_inner());
         json!({ "x": x, "y": y, "note": "the last position this agent sent; GNOME does not report the pointer back" })
@@ -210,7 +304,7 @@ fn keysym_for_name(name: &str) -> Option<u32> {
     })
 }
 
-const NO_EYES: &str = "This agent cannot capture the screen on Wayland yet. X Ware takes the picture from the Mac instead (screenshot does this by itself).";
+const NO_EYES: &str = "This agent could not start its screen stream (it needs gst-launch-1.0 with the pipewiresrc plugin in the guest). X Ware takes the picture from the Mac instead (screenshot does this by itself).";
 
 impl Desktop for MutterDesktop {
     fn info(&self) -> OpResult {
@@ -220,12 +314,12 @@ impl Desktop for MutterDesktop {
             "os": "linux",
             "agentArch": std::env::consts::ARCH,
             "session": "wayland (GNOME)",
-            "screen": { "space": "pixels of the primary monitor, origin at the top-left", "primary": { "w": self.size.0, "h": self.size.1 }, "virtual": { "x": 0, "y": 0, "w": self.size.0, "h": self.size.1 }, "scale": 1.0 },
+            "screen": { "space": "pixels of the primary monitor, origin at the top-left", "primary": { "w": self.size().0, "h": self.size().1 }, "virtual": { "x": 0, "y": 0, "w": self.size().0, "h": self.size().1 }, "scale": 1.0 },
             "cursor": self.cursor(),
             "foreground": null,
-            "capture": "none (the Mac captures the screen from outside)",
+            "capture": if self.eyes().is_some() { "pipewire (gstreamer)" } else { "none (the Mac captures the screen from outside)" },
             "input": "GNOME remote desktop interface",
-            "missing": ["screen capture inside the guest (screenshot comes from the Mac, about 0.3 s)", "window list and window_set", "accessibility tree (scene and observe return nothing)", "OCR", "clipboard", "recording", "watching the screen after a gesture (after.measured is false)"],
+            "missing": if self.eyes().is_some() { json!(["window list and window_set", "accessibility tree (scene and observe return nothing)", "OCR", "clipboard", "recording"]) } else { json!(["screen capture inside the guest (gst-launch-1.0 with pipewiresrc was not found or stopped; screenshot comes from the Mac, about 0.3 s)", "window list and window_set", "accessibility tree (scene and observe return nothing)", "OCR", "clipboard", "recording", "watching the screen after a gesture"]) },
         }))
     }
 
@@ -234,16 +328,68 @@ impl Desktop for MutterDesktop {
     }
 
     fn screen_rect(&self) -> Rect {
-        Rect { x: 0, y: 0, w: self.size.0, h: self.size.1 }
+        Rect { x: 0, y: 0, w: self.size().0, h: self.size().1 }
     }
 
-    fn grab(&self, _r: Rect) -> Result<Frame, OpError> {
-        Err(err("capture_failed", NO_EYES))
+    fn grab(&self, r: Rect) -> Result<Frame, OpError> {
+        let _ = self.ensure();
+        let eyes = self.eyes().ok_or_else(|| err("capture_failed", NO_EYES))?;
+        // 첫 장은 스트림이 선 뒤 조금 있다가 온다
+        let started = Instant::now();
+        loop {
+            {
+                let guard = eyes.latest.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some((full, _)) = guard.as_ref() {
+                    let r = crate::vision::clip(r, Rect { x: 0, y: 0, w: eyes.w, h: eyes.h }).ok_or_else(|| err("bad_args", "The region is outside the screen."))?;
+                    let mut bgra = Vec::with_capacity((r.w * r.h * 4) as usize);
+                    for y in r.y..r.y + r.h {
+                        let at = ((y * eyes.w + r.x) * 4) as usize;
+                        bgra.extend_from_slice(&full[at..at + (r.w * 4) as usize]);
+                    }
+                    return Ok(Frame { x: r.x, y: r.y, w: r.w, h: r.h, bgra });
+                }
+            }
+            if started.elapsed() > Duration::from_millis(1500) || !eyes.ok() {
+                return Err(err("capture_failed", "The screen stream has not delivered a frame yet."));
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
 
-    fn settle(&self, _quiet_ms: u64, _max_ms: u64, _since: Instant) -> Settled {
-        // 볼 수 없으니 지켜보지 못했다고 말한다 — 「안 바뀌었다」가 아니다
-        Settled { settled: false, changed: Vec::new(), ambient: Vec::new(), frames: 0, waited_ms: 0, measured: false, covers_gesture: false }
+    fn settle(&self, quiet_ms: u64, max_ms: u64, since: Instant) -> Settled {
+        let started = Instant::now();
+        let screen = self.screen_rect();
+        let mut guard = WATCH.lock().unwrap_or_else(|p| p.into_inner());
+        let watch = guard.get_or_insert_with(|| Watch { last: None, motion: crate::vision::Motion::default() });
+        // 손짓 전에 본 장이 있어야 「손짓을 보낸 때부터」를 말할 수 있다
+        let covers = watch.last.is_some();
+        let (mut frames, mut measured) = (0u32, false);
+        loop {
+            match self.grab(screen) {
+                Ok(frame) => {
+                    measured = true;
+                    frames += 1;
+                    if let Some(prev) = &watch.last {
+                        if prev.w == frame.w && prev.h == frame.h {
+                            let changed = crate::vision::diff_tiles(prev, &frame);
+                            watch.motion.feed(&changed, Instant::now());
+                        }
+                    }
+                    watch.last = Some(frame);
+                }
+                // 볼 수 없으면 지켜보지 못했다고 말한다 — 「안 바뀌었다」가 아니다
+                Err(_) => break,
+            }
+            let (_, _, last_real) = watch.motion.split(since);
+            let quiet_since = last_real.unwrap_or(since).max(since);
+            if quiet_since.elapsed().as_millis() as u64 >= quiet_ms || started.elapsed().as_millis() as u64 >= max_ms {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let (real, ambient, last_real) = watch.motion.split(since);
+        let settled = measured && last_real.map(|t| t.elapsed().as_millis() as u64 >= quiet_ms).unwrap_or(true);
+        Settled { settled, changed: real, ambient, frames, waited_ms: started.elapsed().as_millis() as u64, measured, covers_gesture: covers }
     }
 
     fn element_chain_at(&self, _x: i32, _y: i32) -> Vec<(&'static str, String)> {
@@ -251,7 +397,7 @@ impl Desktop for MutterDesktop {
     }
 
     fn capture_backend(&self) -> (String, Option<String>) {
-        ("none".into(), Some(NO_EYES.into()))
+        if self.eyes().is_some() { ("pipewire (gstreamer)".into(), None) } else { ("none".into(), Some(NO_EYES.into())) }
     }
 
     fn window(&self, _id: Option<i64>) -> Option<Win> {
@@ -267,7 +413,12 @@ impl Desktop for MutterDesktop {
     }
 
     fn bench(&self) -> OpResult {
-        Ok(json!({ "capture": "none", "note": NO_EYES }))
+        if self.eyes().is_none() {
+            return Ok(json!({ "capture": "none", "note": NO_EYES }));
+        }
+        let screen = self.screen_rect();
+        let times: Vec<f64> = (0..5).map(|_| { let t = Instant::now(); let _ = self.grab(screen); t.elapsed().as_micros() as f64 / 1000.0 }).collect();
+        Ok(json!({ "screen": { "w": screen.w, "h": screen.h }, "agentArch": std::env::consts::ARCH, "backend": "pipewire (gstreamer)", "fullFrameMs": times, "note": "Frames arrive only when the screen changes; a grab copies the latest one." }))
     }
 
     fn focus(&self) -> OpResult {

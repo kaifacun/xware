@@ -387,12 +387,13 @@ function renderDoctor() {
     if (c.status !== 'skipped' && c.status !== 'ok' && c.found) body.append(el('details', {}, el('summary', {}, '세부 정보'), el('div', { class: 'mono', style: 'margin-top:6px' }, c.found, c.fix && !meta.steps ? ' ' + (c.fix.steps || []).join(' ') : '')));
     let side = el('span');
     if (keyboard) side = el('div', { class: 'row-gap' }, el('button', { class: 'btn small', onclick: (e) => vmAction('login', e.currentTarget) }, c.linux ? '비밀번호로 로그인' : 'PIN으로 로그인'), el('button', { class: 'btn primary small', onclick: (e) => runFix(e.currentTarget, true) }, '키보드로 설치'));
-    else if (c.status === 'fail' && auto) side = el('button', { class: 'btn primary small', onclick: (e) => runFix(e.currentTarget) }, '자동 해결');
+    else if ((c.status === 'fail' || c.status === 'warn') && auto) side = el('button', { class: 'btn primary small', onclick: (e) => runFix(e.currentTarget) }, c.id === 'agentbuild' ? '에이전트 업데이트' : '자동 해결');
     else if ((c.status === 'fail' || c.status === 'warn') && meta.go) side = el('button', { class: 'btn small', onclick: () => go(meta.go) }, meta.goLabel);
     else if ((c.status === 'fail' || c.status === 'warn') && meta.action) side = el('button', { class: 'btn small', onclick: (e) => vmAction(meta.action, e.currentTarget) }, meta.actionLabel);
     return el('div', { class: `check ${c.status}` }, el('div', { class: 'ico', html: ICON[c.status] || ICON.skipped }), body, side);
   }));
-  $('doctorFix').disabled = !(d.checks || []).some((c) => c.status === 'fail' && c.fix && c.fix.by === 'doctor');
+  // 실패뿐 아니라 경고도(에이전트 업데이트) 자동으로 해결할 수 있으면 켠다
+  $('doctorFix').disabled = !(d.checks || []).some((c) => (c.status === 'fail' || c.status === 'warn') && c.fix && c.fix.by === 'doctor');
 }
 
 async function runFix(button, desktopShowing) {
