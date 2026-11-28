@@ -189,7 +189,7 @@ function vmFacts(v, d) {
   put('스냅샷', st.snapshots ? (st.snapshots.length ? `${st.snapshots.length}개` : '없음') : null);
   put('암호화', st.encrypted == null ? null : st.encrypted ? '사용' : '사용 안 함');
   // window 는 「Fusion 앱이 켠 VM」이라는 뜻이다(창을 열 수 있다). 창을 닫으면 Fusion 기본 설정으로는 VM 이 일시 중지된다
-  put('VM 창', st.window == null ? null : st.window ? 'VMware Fusion 창 사용 가능 (창을 닫으면 일시 중지됨)' : '없음 (백그라운드 실행)');
+  put('VM 창', st.window == null ? null : st.window ? (state.pre && state.pre.fusionConfirmOnClose ? 'VMware Fusion 창 사용 가능' : 'VMware Fusion 창 사용 가능 (창을 닫으면 일시 중지됨)') : '없음 (백그라운드 실행)');
   return el('div', { class: 'facts' }, rows);
 }
 
@@ -478,7 +478,7 @@ async function vmAction(action, button, vmx) {
   if (!v) return;
   const r = await busy(button, () => invoke('act', { action, vm: v }));
   const err = errorOf(r);
-  const okText = { start: '가상 머신을 시작했습니다.', suspend: '가상 머신을 일시 중지했습니다.', install: '게스트 에이전트를 설치했습니다.', install_confirmed: '게스트 에이전트를 설치했습니다.', login: r && r.signedIn ? '로그인했습니다.' : r && r.typed ? '비밀번호를 입력했습니다. 화면에서 결과를 확인하세요.' : '로그인하지 못했습니다. 화면을 확인하세요.', release: '제어를 해제했습니다.', start_headless: '가상 머신을 창 없이 시작했습니다.', stop: '가상 머신을 종료했습니다.', window_front: 'VM 창을 열었습니다.', show_window: r && r.restarted ? '창과 함께 다시 시작했습니다. 부팅 후 로그인 화면에서 멈춥니다.' : 'VM 창을 열었습니다.', snapshot: r && r.created ? `스냅샷 “${r.name}”을 만들었습니다.` : '스냅샷을 만들지 못했습니다.' }[action];
+  const okText = { start: '가상 머신을 시작했습니다.', suspend: '가상 머신을 일시 중지했습니다.', install: '게스트 에이전트를 설치했습니다.', install_confirmed: '게스트 에이전트를 설치했습니다.', login: r && r.signedIn ? '로그인했습니다.' : r && r.typed ? '비밀번호를 입력했습니다. 화면에서 결과를 확인하세요.' : '로그인하지 못했습니다. 화면을 확인하세요.', release: '제어를 해제했습니다.', start_headless: '가상 머신을 창 없이 시작했습니다.', stop: '가상 머신을 종료했습니다.', window_front: 'VMware Fusion에 창 표시를 요청했습니다. 창이 나오지 않으면 Fusion의 Window › Virtual Machine Library에서 가상 머신을 더블클릭하세요.', show_window: r && r.restarted ? '창과 함께 다시 시작했습니다. 부팅 후 로그인 화면에서 멈춥니다.' : 'VMware Fusion에 창 표시를 요청했습니다. 창이 나오지 않으면 Fusion의 Window › Virtual Machine Library에서 가상 머신을 더블클릭하세요.', snapshot: r && r.created ? `스냅샷 “${r.name}”을 만들었습니다.` : '스냅샷을 만들지 못했습니다.' }[action];
   toast(err || okText, !!err || (action === 'login' && !r.signedIn && !r.typed));
   refresh();
 }
@@ -583,6 +583,10 @@ function renderSettings() {
   $('credChip').title = dc && dc.guestAccess === 'keyboard' ? 'VMware가 사용할 수 있는 Windows 사용자 이름·비밀번호가 없어, 로그인과 에이전트 설치를 키보드 입력으로 수행합니다.' : '';
   const needFields = dc && dc.status === 'fail' ? (dc.missing || []).flatMap((k) => CRED_FIELDS[k] || []) : [];
   for (const k of ['user', 'pass', 'pin', 'encryption']) $('creds').elements[k].classList.toggle('need', needFields.includes(k));
+  // VMware Fusion 창을 닫을 때 일어나는 일 — Fusion 의 설정에 달려 있다
+  $('closeNote').replaceChildren(p.fusionConfirmOnClose
+    ? el('div', {}, el('b', {}, 'VMware Fusion 창을 닫아도 가상 머신을 계속 실행할 수 있습니다'), 'VMware Fusion의 “Confirm before closing”이 켜져 있습니다. 창을 닫을 때 나오는 확인 창에서 “Run in Background”를 고르면 가상 머신은 계속 실행됩니다. 창을 다시 열려면 VMware Fusion의 Window › Virtual Machine Library에서 가상 머신을 더블클릭하세요.')
+    : el('div', {}, el('b', {}, '지금은 VMware Fusion 창을 닫으면 가상 머신이 일시 중지됩니다'), '창을 닫아도 계속 실행하려면 VMware Fusion의 Settings › General에서 “Confirm before closing”을 켜세요. 그러면 창을 닫을 때 “Run in Background”를 고를 수 있습니다. 창 없이 쓰려면 위에서 “창 없이”를 고르고 [원격 제어]로 조작하는 방법도 있습니다.'));
   const f = (p.status || {}).fusion || {};
   const hub = (p.status || {}).hub;
   const rows = [

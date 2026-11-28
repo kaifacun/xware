@@ -140,6 +140,7 @@ fn preflight() -> Value {
         "vmrun": std::path::Path::new(fusion::VMRUN).exists(),
         "firewall": firewall_state(),
         "registeredIn": mcp_registered(),
+        "fusionConfirmOnClose": fusion::confirm_on_close(),
         "staleMcpServers": mcp.as_ref().and_then(|p| stale_mcp_servers(p)),
         "claudeCli": claude_cli().is_some(),
         "version": env!("CARGO_PKG_VERSION"),

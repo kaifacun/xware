@@ -283,6 +283,15 @@ pub fn guest_ip_from_leases(vmx: &str) -> Option<String> {
     found
 }
 
+/// VMware Fusion 의 「닫기 전에 확인」(Settings > General > Confirm before closing)이 켜져 있는가.
+/// 실측(2026-11-28, Fusion 26.0.1): 꺼져 있으면 VM 창을 닫는 순간 VM 이 일시 중지된다. 켜져 있으면 확인 창에
+/// Suspend · Power Off · **Run in Background** 가 나오고, Run in Background 를 고르면 VM 과 에이전트는 계속 돈다.
+/// 그 창은 Fusion 의 Virtual Machine Library 에서 VM 을 더블클릭해야 다시 나온다(`open` 으로는 나오지 않았다)
+pub fn confirm_on_close() -> bool {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::fs::read_to_string(format!("{home}/Library/Preferences/VMware Fusion/preferences")).map(|t| t.lines().any(|l| l.trim().starts_with("pref.vmplayer.confirmOnExit") && l.to_uppercase().contains("TRUE"))).unwrap_or(false)
+}
+
 /// 도는 VM 에 Fusion 창이 있는가. 실측(2026-11-28, Fusion 26.0.1): VM 프로세스(vmware-vmx)의 인자가
 /// Fusion 앱이 켠 것은 `name=VMware Fusion;`, vmrun 이 창 없이 켠 것은 `name=vmrun;` 이다. 찾지 못하면 None
 pub fn has_window(vmx: &str) -> Option<bool> {

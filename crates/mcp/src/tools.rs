@@ -412,7 +412,7 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
             }
             let open = |vmx: &str| std::process::Command::new("/usr/bin/open").args(["-a", fusion::FUSION_APP, vmx]).status().map(|s| s.success()).unwrap_or(false);
             if fusion::has_window(&vm.vmx) == Some(true) {
-                return plain(json!({ "window": true, "restarted": false, "broughtToFront": open(&vm.vmx) }));
+                return plain(json!({ "window": true, "restarted": false, "broughtToFront": open(&vm.vmx), "note": "Asked VMware Fusion to show this VM. If its window was closed with \"Run in Background\", Fusion does not bring it back this way (measured): open Window > Virtual Machine Library in VMware Fusion and double-click the VM." }));
             }
             // 창 없이 도는 VM 에는 창을 붙일 수 없다(실측: Fusion 을 다시 열어도, vmx 를 열어도 붙지 않았다) — 껐다 켜야 한다
             if !args.get("restart").and_then(|v| v.as_bool()).unwrap_or(false) {
