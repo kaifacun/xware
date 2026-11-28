@@ -186,3 +186,6 @@ main { overflow-y: auto; padding: 26px 30px 40px; }
 .choice input { margin-top: 3px; }
 .choice b { display: block; font-size: 13px; }
 .choice span { display: block; font-size: 12.5px; margin-top: 2px; }
+/* 앱 화면의 글과 그림은 끌어서 선택되지 않는다(입력란·코드·세부 정보만 선택된다) — 원격 제어 화면에서 끌기가 페이지를 선택하지 않게 */
+/* 숨은 입력란은 한글 등 조합 입력을 받는다 — 글자를 넣을 수 있어야 한다 */
+.viewer textarea { -webkit-user-select: text; user-select: text; }

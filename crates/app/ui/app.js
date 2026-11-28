@@ -290,27 +290,74 @@ async function viewSend(op, args) {
   }
   return r;
 }
+//#region 입력 줄 — 입력은 **차례대로 하나씩** 보낸다.
+// 실측(2026-11-28): 글자마다 따로 보냈더니(동시에 여러 요청) 빠르게 친 글의 순서가 뒤섞이고 글자가 빠졌다.
+// 잇달아 온 글자는 한 요청으로 합치고, 앞의 것이 끝난 뒤에 다음 것을 보낸다
+const inputQueue = [];
+let pumping = false;
+function enqueue(op, args) {
+  const last = inputQueue[inputQueue.length - 1];
+  if ((op === 'type' || op === 'host_type') && last && last.op === op) last.args.text += args.text;
+  else inputQueue.push({ op, args });
+  pump();
+}
+async function pump() {
+  if (pumping) return;
+  pumping = true;
+  while (inputQueue.length) {
+    const it = inputQueue.shift();
+    try { await viewSend(it.op, it.args); } catch (e) { /* 다음 것으로 */ }
+  }
+  pumping = false;
+}
+//#endregion
 const mods = (e) => [e.ctrlKey || e.metaKey ? 'ctrl' : null, e.altKey ? 'alt' : null, e.shiftKey ? 'shift' : null].filter(Boolean);
 const BUTTONS = ['left', 'middle', 'right'];
+/** 숨은 입력란이 키보드를 쥐게 한다: 초점과 **커서**를 함께 준다.
+ * 실측(2026-11-28): 초점만 있고 선택 영역(커서)이 입력란 밖에 있으면(끌기로 페이지가 선택됐거나 선택을 지웠을 때)
+ * keydown 은 오는데 글자가 들어가지 않고, 한글 조합도 시작되지 않는다 */
+function grabKeys() {
+  const k = $('viewKeys');
+  const sel = window.getSelection(); if (sel && document.activeElement !== k) sel.removeAllRanges();
+  k.focus({ preventScroll: true });
+  try { k.setSelectionRange(k.value.length, k.value.length); } catch (e) { /* 초점이 없으면 실패할 수 있다 */ }
+}
+// 키보드를 붙드는 법: 화면을 클릭하면 「화면이 키보드를 쥐었다」고 적어 두고, 그동안 눌린 글쇠는 숨은 입력란으로 보낸다.
+// 실측(2026-11-28): 입력란의 초점에만 기대었더니, 페이지에 선택 영역이 생긴 뒤로 클릭은 가는데 글자가 가지 않았다
+window.addEventListener('mousedown', (e) => { view.active = controlOn() && $('viewer').contains(e.target); }, true);
+window.addEventListener('keydown', (e) => {
+  if (!view.active || !controlOn() || !viewOn() || e.target === $('viewKeys')) return;
+  // 다른 입력란에 치는 중이면 건드리지 않는다
+  if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  grabKeys();
+  // 기능 키·단축키는 초점을 옮긴 뒤에는 다시 오지 않으므로 여기서 바로 처리한다
+  const name = keyName(e);
+  if (name) { e.preventDefault(); sendKey(name, mods(e)); }
+  else if ((e.ctrlKey || e.metaKey || e.altKey) && /^(Key[A-Z]|Digit\d)$/.test(e.code)) { e.preventDefault(); sendKey(e.code.replace(/^Key|^Digit/, '').toLowerCase(), mods(e)); }
+  else if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && e.keyCode !== 229) { e.preventDefault(); enqueue(agentView() ? 'type' : 'host_type', { text: e.key }); }
+}, true);
+$('viewKeys').addEventListener('blur', () => { if (view.active && controlOn() && viewOn()) setTimeout(() => { if (view.active && document.activeElement === document.body) grabKeys(); }, 0); });
 $('viewer').addEventListener('mousedown', (e) => {
   if (!controlOn()) return;
   e.preventDefault();
-  $('viewKeys').focus({ preventScroll: true });
+  grabKeys();
   const p = agentView() ? guestPoint(e) : null;
   view.down = p ? { ...p, button: BUTTONS[e.button] || 'left', cx: e.clientX, cy: e.clientY } : null;
 });
 window.addEventListener('mouseup', (e) => {
   const d = view.down; view.down = null;
   if (!d || !controlOn()) return;
+  grabKeys();
   const p = guestPoint(e) || d;
   const m = mods(e).filter((k) => k !== 'shift' || e.shiftKey);
   // 거의 움직이지 않았으면 클릭, 움직였으면 끌기. 끌기는 뗄 때 한 번에 보낸다(누름과 뗌을 따로 보내지 않는다 — 버튼이 눌린 채 남지 않게)
-  if (Math.hypot(e.clientX - d.cx, e.clientY - d.cy) < 5) viewSend('click', { x: d.x, y: d.y, button: d.button, modifiers: m });
-  else viewSend('drag', { x: d.x, y: d.y, toX: p.x, toY: p.y, button: d.button, modifiers: m, steps: 16 });
+  if (Math.hypot(e.clientX - d.cx, e.clientY - d.cy) < 5) enqueue('click', { x: d.x, y: d.y, button: d.button, modifiers: m });
+  else enqueue('drag', { x: d.x, y: d.y, toX: p.x, toY: p.y, button: d.button, modifiers: m, steps: 16 });
 });
 $('viewer').addEventListener('contextmenu', (e) => { if (controlOn()) e.preventDefault(); });
 $('viewer').addEventListener('mousemove', (e) => {
-  if (!controlOn() || !agentView() || view.down) return;
+  // 보낼 입력이 밀려 있으면 포인터 이동은 건너뛴다(이동은 빠져도 된다)
+  if (!controlOn() || !agentView() || view.down || pumping) return;
   const now = performance.now(); if (now - view.lastMove < 60) return;
   const p = guestPoint(e); if (!p) return;
   view.lastMove = now;
@@ -326,15 +373,15 @@ $('viewer').addEventListener('wheel', (e) => {
     view.wheelTimer = null;
     const dy = Math.max(-20, Math.min(20, Math.round(view.wheel / 60)));
     view.wheel = 0;
-    if (dy) viewSend('scroll', { x: p.x, y: p.y, dy });
+    if (dy) enqueue('scroll', { x: p.x, y: p.y, dy });
   }, 80);
 }, { passive: false });
 //#region 키보드 — 보이지 않는 입력란이 받는다. 글자는 조합이 끝난 뒤(한글 포함) 보내고, 기능 키와 단축키는 바로 보낸다
 const KEY_NAMES = { Enter: 'enter', Tab: 'tab', Escape: 'escape', Backspace: 'backspace', Delete: 'delete', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown', Insert: 'insert' };
 const keyName = (e) => KEY_NAMES[e.key] || (/^F\d{1,2}$/.test(e.key) ? e.key.toLowerCase() : null);
 function sendKey(key, m) {
-  if (agentView()) return viewSend('key', { key, modifiers: m });
-  return viewSend('host_key', { combo: [...m, key].join('+') });
+  if (agentView()) return enqueue('key', { key, modifiers: m });
+  return enqueue('host_key', { combo: [...m, key].join('+') });
 }
 $('viewKeys').addEventListener('keydown', (e) => {
   if (!controlOn() || e.isComposing) return;
@@ -342,19 +389,22 @@ $('viewKeys').addEventListener('keydown', (e) => {
   const m = mods(e);
   if (name) { e.preventDefault(); sendKey(name, m); return; }
   // 단축키(Ctrl·⌘·Alt 와 글자): 글자가 아니라 키로 보낸다. e.code 를 쓴다 — macOS 의 Option+글자는 다른 문자가 된다
-  if ((e.ctrlKey || e.metaKey || e.altKey) && /^(Key[A-Z]|Digit\d)$/.test(e.code)) { e.preventDefault(); sendKey(e.code.replace(/^Key|^Digit/, '').toLowerCase(), m); }
+  if ((e.ctrlKey || e.metaKey || e.altKey) && /^(Key[A-Z]|Digit\d)$/.test(e.code)) { e.preventDefault(); sendKey(e.code.replace(/^Key|^Digit/, '').toLowerCase(), m); return; }
+  // 일반 글자는 눌린 키에서 바로 보낸다. 실측(2026-11-28): 입력란에 글자가 들어가기를 기다렸더니 keydown 은 오는데 input 이 오지 않는 때가 있었다.
+  //   조합 중인 글쇠(한글 등, keyCode 229)는 입력란에 맡기고 조합이 끝나면 보낸다
+  if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && e.keyCode !== 229) { e.preventDefault(); enqueue(agentView() ? 'type' : 'host_type', { text: e.key }); }
 });
 function flushText() {
   const t = $('viewKeys').value; if (!t) return;
   $('viewKeys').value = '';
-  if (controlOn()) viewSend(agentView() ? 'type' : 'host_type', { text: t });
+  if (controlOn()) enqueue(agentView() ? 'type' : 'host_type', { text: t });
 }
 $('viewKeys').addEventListener('input', (e) => { if (!e.isComposing) flushText(); });
 $('viewKeys').addEventListener('compositionend', () => setTimeout(flushText, 0));
 //#endregion
 $('viewControl').addEventListener('change', () => {
   viewNote();
-  if (controlOn()) $('viewKeys').focus({ preventScroll: true });
+  if (controlOn()) grabKeys();
   else if (currentVm()) invoke('viewer_input', { vm: currentVm().vmx, op: 'release', args: {} }).catch(() => {});
 });
 $('viewWin').addEventListener('click', () => { if (agentView()) viewSend('key', { key: 'win', modifiers: [] }); else toast('이 화면에서는 Win 키를 보낼 수 없습니다.', true); });

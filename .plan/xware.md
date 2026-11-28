@@ -358,6 +358,7 @@ UAC 창(`vmcli` 로 Yes) → 설치 → 크롬이 떠서 「Sign in to Chrome」
 | 에이전트 TCP keepalive | 되돌려 재개된 게스트의 에이전트가 죽은 줄을 붙든 채 다시 걸지 않는 것을 보고 넣었다(10초 조용하면 5초마다 확인) | 넣은 뒤의 효과는 재지 않았다(그 게스트가 재개 자체에서 멈추므로) |
 | 시작 방식 설정 | `settings.json` 의 startWithWindow. 앱 설정 화면에서 고르고, `vm_start`(gui 생략)·doctor 가 따른다 | 빌드만. 화면에서 눌러 보지 않았다 |
 | 이전 MCP 서버 종료 버튼 | MCP 안내에 [이전 MCP 서버 종료]. 「다시 등록」으로는 바뀌지 않는다는 문구 | 빌드만 |
+| 원격 제어 화면 — 실제 입력(CGEvent 마우스, System Events 키보드) | Windows 게스트: 클릭, 영문·기호·Shift 타이핑(49자 일치), Enter 45번, ⌘A(→Ctrl+A), ⌘End, 끌어서 선택, 오른쪽 클릭 메뉴, 휠 스크롤 모두 확인. 한글 조합(macOS 두벌식): 「글 입력 시험」은 조합되어 들어갔다 | 2026-11-28. 고친 것 셋: ① 글자마다 따로 보내 순서가 뒤섞임 → 입력 줄(차례대로, 글자는 합쳐서) ② 선택 영역을 지우면 숨은 입력란의 커서가 없어져 keydown 만 오고 글자가 안 들어감 → grabKeys(초점+커서) ③ 일반 글자는 keydown 에서 바로 보낸다(조합 중인 것만 입력란에 맡긴다). ⚠️ 시험 장치의 입력 소스 전환(TISSelectInputSource)이 불안정해 한글의 첫 음절은 자모로 들어갔고 재시험은 영문으로 쳐졌다 — 사람이 직접 쳐서 확인해야 한다. 재지 않은 것: 로그인 화면에서의 호스트 키 경로(에이전트의 Win+L 은 Windows 가 막아 잠그지 못했다), Linux 게스트에서의 실제 입력 |
 | 버전 | 커밋마다 `.githooks/pre-commit` → `scripts/bump-version.sh`(z+1, 99 넘으면 y+1). 배포는 버전을 올리지 않는다. 저장소를 받은 뒤 한 번 `git config core.hooksPath .githooks` | |
 
 시험 이음새: `XWARE_TEST_FORCE_KEYBOARD_INSTALL`(계정이 있어도 키보드로 설치), `XWARE_TEST_NO_GUEST_ACCOUNT`(계정이 없는 구성을 키체인을 건드리지 않고 본다).
