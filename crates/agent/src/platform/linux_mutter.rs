@@ -73,15 +73,7 @@ impl Eyes {
         if w <= 0 || h <= 0 {
             return None;
         }
-        use std::os::unix::process::CommandExt;
         let mut command = std::process::Command::new("gst-launch-1.0");
-        // 에이전트가 죽으면(업데이트·강제 종료) 이 자식도 함께 죽게 한다 — 실측: 에이전트를 바꿀 때마다 gst-launch 가 하나씩 남았다
-        unsafe {
-            command.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-                Ok(())
-            });
-        }
         let mut child = command
             .args(["-q", "pipewiresrc", &format!("path={node}"), "do-timestamp=true", "!", "videoconvert", "!", &format!("video/x-raw,format=BGRx,width={w},height={h}"), "!", "fdsink", "fd=1", "sync=false"])
             .stdin(std::process::Stdio::null())
@@ -131,6 +123,9 @@ pub struct MutterDesktop {
 
 impl MutterDesktop {
     pub fn new() -> Result<Self, OpError> {
+        // 앞선 에이전트가 남긴 캡처 자식을 치운다(에이전트가 강제로 죽으면 자식이 남는다 — 실측: 업데이트 때마다 하나씩 쌓였다).
+        //   「부모가 죽으면 같이 죽기」(PDEATHSIG)는 쓰지 않는다: 자식을 만든 **스레드**가 끝날 때 발동해, 요청 하나가 끝나면 캡처가 죽었다(실측)
+        let _ = std::process::Command::new("pkill").args(["-f", "gst-launch-1.0 -q pipewiresrc path=.* fdsink fd=1"]).status();
         let conn = Connection::session().map_err(|e| err("no_session_bus", format!("Could not reach the D-Bus session bus (is this running inside the desktop session?): {e}")))?;
         let me = Self { conn, session: Mutex::new(None), size: Mutex::new(screen_size()), cursor: Mutex::new((0, 0)) };
         me.ensure()?;

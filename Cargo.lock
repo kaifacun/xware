@@ -5414,12 +5414,11 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "xware-agent"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",
  "jpeg-encoder",
- "libc",
  "serde",
  "serde_json",
  "socket2 0.5.10",
@@ -5431,7 +5430,7 @@ dependencies = [
 
 [[package]]
 name = "xware-app"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "serde_json",
  "tauri",
@@ -5441,7 +5440,7 @@ dependencies = [
 
 [[package]]
 name = "xware-host"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -5461,7 +5460,7 @@ dependencies = [
 
 [[package]]
 name = "xware-mcp"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "serde_json",
  "xware-host",
@@ -5470,7 +5469,7 @@ dependencies = [
 
 [[package]]
 name = "xware-proto"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "getrandom 0.2.17",
  "hmac",
@@ -5481,7 +5480,7 @@ dependencies = [
 
 [[package]]
 name = "xware-release"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
