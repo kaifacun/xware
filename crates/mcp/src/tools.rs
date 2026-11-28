@@ -27,7 +27,7 @@ ONE COORDINATE SPACE: every x and y is in physical pixels of the guest screen, o
 WORK FAST, one decision per step: (1) call scene to get the numbered targets of the window in front with exact coordinates, and act by number (click with target and scene) instead of estimating positions from a picture, which is slow and error-prone; (2) every gesture already watches the screen until it settles and returns after (what changed, which windows opened, what is in front), so do not take a separate screenshot after each gesture and never insert a fixed delay; pass targets true on a gesture to receive the next scene in the same result, and see true when you need to look at what changed; (3) when a gesture starts something (a program, a dialog, a page) pass until on that gesture so the same call waits for it, with fresh true to insist on a window that was not there before; for anything longer (an install, a download) call wait_for, which returns the moment the condition holds; (4) when you do need a picture, capture the foreground window or a region, not the whole screen. scene and observe read the accessibility tree and are shortcuts, never requirements: custom-drawn apps (games, some installers) expose little or nothing, and every gesture works from a coordinate alone. \
 A gesture result tells you what was sent and what changed on screen, not what the app meant by it. \
 The guest has one mouse and one keyboard. If another session is driving, a gesture fails with desktop_busy and names that session; looking is always allowed. Call release when you finish so others need not wait out the idle time. \
-ENTERING TEXT: for more than a few words, and for any Korean or other non-Latin text, use paste_text (instant, exact); use type_text for short text and where each keystroke matters. agent_install plants or updates that agent through vmrun; desktop tools fail with agent_not_installed or agent_not_connected until it has called in. When a window exposes nothing to scene (games, custom-drawn apps), use scene with ocr true or read_text: the visible text comes back with exact coordinates. clipboard_set then ctrl+v pastes long text at once; ctrl+c then clipboard_get reads a selection exactly. launch opens a program, document or URL directly; file_put and file_get move files; record_start records the screen. \
+WHEN A WINDOW EXPOSES LITTLE OR NOTHING (custom-drawn apps, games, icon-only toolbars, any Linux guest): detect looks at the picture and returns numbered targets for text AND for shapes that look operable (icons, input fields, checkboxes, framed buttons) with a marked picture; it is a guess from outlines, so check the number against the picture. text_locate gives the exact box of a piece of visible text and select_text selects it and proves what got selected. ENTERING TEXT: for more than a few words, and for any Korean or other non-Latin text, use paste_text (instant, exact); use type_text for short text and where each keystroke matters. agent_install plants or updates that agent through vmrun; desktop tools fail with agent_not_installed or agent_not_connected until it has called in. When a window exposes nothing to scene (games, custom-drawn apps), use scene with ocr true or read_text: the visible text comes back with exact coordinates. clipboard_set then ctrl+v pastes long text at once; ctrl+c then clipboard_get reads a selection exactly. launch opens a program, document or URL directly; file_put and file_get move files; record_start records the screen. \
 THE SECURE DESKTOP: a UAC consent prompt, the lock screen and the sign-in screen are outside the agent: it can neither see nor click them, and a gesture that raises one reports that the screen could not be captured. screenshot then returns a picture taken from outside the VM instead. Look at it, then answer with vm_key (alt+y for Yes, alt+n for No on a UAC prompt; there is no mouse there), or vm_login at the sign-in screen after a reboot. Never answer a prompt you have not looked at. \
 LINUX GUESTS (GNOME on Wayland, ARM64): click, hover, scroll, drag, type_text, press_key and launch work as on Windows, and screenshot comes from the agent (fast) with the Mac as a fallback. There is no accessibility tree there, so scene and read_text work differently: X Ware takes a picture of the guest screen and reads its text on the Mac (OCR, Korean and English, about half a second; the very first use after an install or update can take 15 to 20 seconds). scene returns every visible line of text as a numbered target with exact screen coordinates, and click with target and scene presses it, so prefer that to estimating positions from a picture. Each line carries the recognizer's confidence (0 to 1). wait_for text and until text also read the screen by OCR there; wait_for window and process are not available. Things without text (icons, image-only buttons, empty fields) are not in a scene: locate those in a screenshot. clipboard_get and clipboard_set work; type_text enters Korean and other non-Latin text by pasting it (the clipboard is put back), which does not work in a terminal. windows, window_set, observe and recording are not available on Linux. Its agent is installed by typing one command into a terminal (agent_install with desktopShowing true once you have seen the desktop), vm_login types the stored password when you have seen the sign-in screen (atSignInScreen true), and vm_suspend is refused because that guest does not come back from a suspend. Other guest systems have no agent. \
 Snapshots are the safety net: snapshot_create before installing or reconfiguring, snapshot_revert to go back. A revert discards everything in the guest since that snapshot, for everyone using that VM, and cannot be undone.";
@@ -161,6 +161,7 @@ const TOOLS: &[Tool] = &[
     //#region 접근성이 못 닿는 곳과 손 밖의 일
     Tool { name: "read_text", title: "Read text off the screen (OCR)", description: "Read the text visible in a region, a window, or the whole screen with the OCR that ships in Windows, and get each line with the screen coordinates of its centre, ready for click. This is the way into windows that expose nothing through accessibility. With query, only lines containing it come back and x, y point at the matching words themselves. Small areas (under a megapixel) are enlarged before reading. It reads only the languages listed in languages; text in another language comes out wrong or empty. Reading a full 2152x1352 screen takes a few hundred ms.", schema: || schema(json!({ "exact": { "type": "boolean", "default": false, "description": "Linux guests: read the letters as seen, without dictionary correction. Use for names, codes and numbers." }, "expect": { "type": "array", "items": { "type": "string" }, "description": "Linux guests: words likely to appear (for example the names you are looking for); helps the recognizer choose them. Ignored with exact." }, "verify": { "type": "boolean", "default": false, "description": "Linux guests: read twice (with and without dictionary correction) and add agrees to each line." }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "window": { "description": "\"foreground\" or a window handle. Not together with region." }, "query": { "type": "string" }, "language": { "type": "string", "description": "Recognizer language tag such as ko or en-US, one of languages. Omit for the user's language. One language per read: read Korean text with ko." } }), &[]) },
     Tool { name: "clipboard_get", title: "Read the clipboard", description: "Return the text on the guest's clipboard, or null when it holds no text. Pair it with press_key c + ctrl to read a selection exactly, which is more reliable than reading it off a picture. The clipboard may hold something the user copied: read it when the task needs it.", schema: || schema(json!({}), &[]) },
+    Tool { name: "detect", title: "Find things to press by looking at the picture", description: "An extra pair of eyes for screens that expose nothing: it looks at a picture of the guest screen on the Mac and returns what LOOKS operable, as numbered targets with exact screen coordinates and sizes, plus (with marks, the default) the picture with those numbers drawn on it. It combines two readings: lines of text (OCR, role text) and shapes found by following outlines (kind input, button, checkbox, icon or box). So it also finds what scene cannot name: icon-only buttons, empty input fields, checkboxes, controls in custom-drawn apps, games, remote screens, and any Linux guest. Then act by number: click with target and scene, exactly as with scene. WHEN TO USE IT: when scene (or observe) gives you what you need, use that instead, because those names come from the app itself and are exact; reach for detect when the thing you want has no text or the window exposes nothing. WHAT IT IS NOT: the shapes come from rules about outlines, not from a trained model. Positions and sizes are measured; kind is a guess from the shape (a framed wide rectangle is called input or button, a small square checkbox, a small blob icon) and can be wrong, and things with no visible outline (flat text buttons, borderless fields) are missed. Decorative pictures can show up as icons. So look at the marked picture to see which number sits on the thing you mean before you click. name is the text found inside the shape, empty when there is none. region limits the search, kinds keeps only some kinds, query keeps targets whose name contains the words, text false leaves the text lines out and returns shapes only. The scene number it returns goes stale like any other: call it again after the screen changes.", schema: || schema(json!({ "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "kinds": { "type": "array", "items": { "type": "string", "enum": ["text", "input", "button", "checkbox", "icon", "box"] } }, "query": { "type": "string" }, "text": { "type": "boolean", "default": true, "description": "Include lines of text as targets." }, "marks": { "type": "boolean", "default": true, "description": "Attach the picture with the numbers drawn on it." }, "maxTargets": { "type": "integer", "minimum": 1, "maximum": 400, "default": 120 } }), &[]) },
     Tool { name: "text_locate", title: "Find text on screen", description: "Find where a piece of visible text is on the guest screen and get the exact box of just those characters: start (the left edge of the first character) and end (the right edge of the last one) in screen pixels, the box, and the line it was found in. Works in any app and on any guest, because it reads a picture of the screen on the Mac (OCR, Korean and English): it does not need the app to expose anything. Use it before selecting, clicking inside a sentence, or dragging from one word to another. Matching ignores case; give the text as it appears. Several matches come back top to bottom; region narrows the search. OCR can misread, so a text that is on screen can fail to match: try a shorter, plainer piece of it. The boxes come from the recognizer and are close but not pixel-exact.", schema: || schema(json!({ "query": { "type": "string" }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "exact": { "type": "boolean", "default": false, "description": "Read without dictionary correction (names, codes)." } }), &["query"]) },
     Tool { name: "select_text", title: "Select text on screen", description: "Select a piece of visible text the way a person does and prove what got selected. It finds the text (as text_locate does), clicks at its start, shift-clicks at its end, copies the selection and compares it with what you asked for; when it is off by a character or two it fixes the end with Shift+Left or Shift+Right or re-places the start, up to three times, and then puts the clipboard back. The result carries selected (true only when the copied text equals the query, ignoring case and spacing), expected, actual, method and corrections. The selection is left in place, so the next key acts on it (typing replaces it, Delete removes it, Ctrl+C copies it). occurrence picks which match when the text appears more than once (1 is the first, top to bottom). It needs an app where a click places the caret, Shift+click extends the selection and Ctrl+C copies: editors, documents, plain text on a web page. CAUTION: it CLICKS on the text, so on a link, a button, a tab or a menu item that click activates it (a link navigates away) instead of selecting; use it only on text that is not itself clickable. It does not work in a terminal (Ctrl+C interrupts there) or on text that cannot be selected.", schema: || schema(json!({ "query": { "type": "string" }, "occurrence": { "type": "integer", "minimum": 1, "default": 1 }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "exact": { "type": "boolean", "default": false } }), &["query"]) },
     Tool { name: "paste_text", title: "Paste text", description: "Put text into whatever has keyboard focus by pasting it: the fastest way to enter anything longer than a few words, and exact for Korean and other non-Latin text in any app. One call puts the text on the guest's clipboard, presses the paste shortcut and then puts the previous clipboard text back. It takes a fraction of a second whatever the length (type_text takes tens of milliseconds a character). Use type_text instead when the target reacts to each keystroke (search-as-you-type, games, password fields that refuse pasting) and for short text. terminal true pastes with Ctrl+Shift+V, which Linux terminals need. A newline in the text is pasted as a newline, so in a chat box or a shell it may send or run what you pasted: check where the focus is. Sent, not confirmed: look at the screen.", schema: || schema(merge(json!({ "text": { "type": "string", "maxLength": 200000 }, "terminal": { "type": "boolean", "default": false, "description": "Paste with Ctrl+Shift+V (Linux terminals)." }, "restoreClipboard": { "type": "boolean", "default": true } }), after_props()), &["text"]) },
@@ -192,7 +193,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "vm_show_window", title: "Show VM window", description: "Give a person the VM's window in VMware Fusion. A VM that is off is started with a window. A running VM that has a window is brought to the front. A running VM without a window cannot get one while it runs (measured), so this fails with restart_required unless restart is true, which shuts the guest down (soft) and starts it again with a window: unsaved work in the guest is lost and the guest stops at the sign-in screen. vm_state reports window true or false for a running VM.", schema: || schema(json!({ "restart": { "type": "boolean", "default": false, "description": "Allow shutting the guest down and starting it again when it runs without a window." } }), &[]) },
     Tool { name: "vm_stop", title: "Stop VM", description: "Shut a virtual machine down. mode is passed to vmrun as is: soft is its guest shutdown and hard is its power-off. X Ware has run neither yet, so how each treats unsaved work in the guest is not measured. Recorded before it is sent. Prefer vm_suspend when you only want it out of the way.", schema: || schema(json!({ "mode": { "type": "string", "enum": ["soft", "hard"], "default": "soft" } }), &[]) },
     Tool { name: "vm_suspend", title: "Suspend VM", description: "Refused on a Linux guest unless force is true: measured, an Ubuntu 26.04 ARM guest did not come back from a suspend (frozen) and had to be powered off. CAUTION, measured: after a suspended VM is resumed, the outside keyboard (vm_key, vm_type, vm_login) no longer reaches the guest until the guest is restarted, so a UAC prompt or a locked screen cannot be handled after a resume. Prefer leaving the VM running. Suspend a virtual machine to disk; vm_start resumes it where it was. Measured once: 28 s for a 4 GB guest. X Ware has not sent this itself yet.", schema: || schema(json!({ "force": { "type": "boolean", "default": false, "description": "Suspend a Linux guest anyway." } }), &[]) },
-    Tool { name: "vm_screenshot", title: "Screenshot from outside the VM", description: "Capture the VM's display from the host, without the agent (about 1 s). It shows what the agent cannot see: a UAC prompt on the secure desktop, the lock screen, the sign-in screen, a boot screen. Use the desktop screenshot tool for normal work (it is ten times faster); it falls back to this picture by itself when the agent cannot capture.", schema: || schema(json!({ "maxWidth": { "type": "integer", "minimum": 320, "maximum": 4096, "default": 1280 } }), &[]) },
+    Tool { name: "vm_screenshot", title: "Screenshot from outside the VM", description: "Capture the VM's display from the host, without the agent (about 1 s). It shows what the agent cannot see: a UAC prompt on the secure desktop, the lock screen, the sign-in screen, a boot screen. Use the desktop screenshot tool for normal work (it is ten times faster); it falls back to this picture by itself when the agent cannot capture.", schema: || schema(json!({ "maxWidth": { "type": "integer", "minimum": 320, "maximum": 4096, "default": 1280 }, "text": { "type": "boolean", "default": false, "description": "Also read the lines of text in the picture on the Mac (OCR) and return them with their positions: use it on a sign-in, lock or UAC screen to know what it says. The picture then comes at full size." } }), &[]) },
     Tool { name: "vm_key", title: "Press keys from outside the VM", description: "Press keys on the VM's own keyboard from the host, without the agent. This is the only input that reaches a UAC prompt on the secure desktop, the lock screen and the sign-in screen; the agent's click and press_key do not. Each item is one key with optional modifiers, sent in order: \"alt+y\" answers Yes on a UAC prompt (measured) and \"alt+n\" answers No, \"enter\", \"tab\", \"esc\", \"ctrl+alt+delete\", \"win+r\", \"alt\" alone. Look first (vm_screenshot, or the picture a failed screenshot attached): this tool cannot see and reports only that the keys were sent. There is no mouse on this path. About 40 ms per key. WARNING, measured: after a VM has been suspended and resumed, keys sent this way silently do not arrive although the call succeeds, until the guest is restarted; the result warns when X Ware did the resume, but it cannot know about a resume done in the Fusion window, so confirm with a screenshot.", schema: || schema(json!({ "keys": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string" }, "description": "For example [\"alt+y\"] or [\"tab\", \"tab\", \"enter\"]." }, "pauseMs": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 60, "description": "Pause after each key." } }), &["keys"]) },
     Tool { name: "vm_type", title: "Type text from outside the VM", description: "Type text on the VM's own keyboard from the host, for screens the agent cannot reach (secure desktop, sign-in screen). It sends US-layout key codes, so only characters on a US keyboard work and the guest's layout must be US; anything else is refused before a single key is sent. For normal typing use type_text, which sends real characters and confirms they arrived. Do not pass passwords through this tool: vm_login signs in without the password leaving the Mac's credential store.", schema: || schema(json!({ "text": { "type": "string", "minLength": 1, "maxLength": 500 } }), &["text"]) },
     Tool { name: "vm_login", title: "Sign in at the lock screen", description: "Sign the configured guest user in at the Windows lock or sign-in screen, for example after a reboot. X Ware reads the Windows PIN (if one is stored; that is what a Microsoft account usually signs in with) or else the password from the Mac's credential store and types it from outside the VM; it never appears in a tool argument or result. It types only on evidence that the sign-in screen is showing, so the secret cannot land in an open window: VMware reports the sign-in process, or the connected agent sees the lock screen, or you pass atSignInScreen true after looking with vm_screenshot. Without evidence it is refused with sign_in_unconfirmed, and with an open desktop with not_at_sign_in. Signing in with a PIN has not been measured yet. The user shown on that screen must be the configured one: look with vm_screenshot first. Afterwards it waits for the agent to call in (it does only if agent_install was run with autostart) and reports signedIn and agentConnected as measured. It also unlocks a locked session (measured: 6.5 s). One attempt per call; it does not retry a wrong password. After a suspend and resume the outside keyboard does not reach the guest (measured). Two cases: if X Ware did the resume, this is refused with host_keys_lost before typing; if a person resumed the VM in the Fusion window, X Ware cannot know, the keys are sent into nothing, and the result is signedIn false after the wait (never a false success, because signedIn is measured). Either way restart the guest (vm_stop, vm_start) and call it again.", schema: || schema(json!({ "waitForAgentMs": { "type": "integer", "minimum": 0, "maximum": 120000, "default": 45000 }, "atSignInScreen": { "type": "boolean", "default": false, "description": "Set only after vm_screenshot showed the lock or sign-in screen for the right user. Needed when X Ware cannot tell by itself (error sign_in_unconfirmed)." } }), &[]) },
@@ -261,6 +262,10 @@ pub fn call(server: &mut Server, name: &str, mut args: Value) -> Res<Output> {
             let vm = resolve(&args)?;
             //#region Linux 게스트의 눈 — 게스트 안에는 글자 읽기도 접근성 나무도 없다. 화면을 받아 이 Mac 에서 글자를 읽고 번호를 붙인다
             if fusion::is_linux_guest(&vm.vmx) {
+                // 번호 찍은 그림을 달라고 하면(marks) 그림을 다루는 detect 가 답한다: 글줄에 더해 윤곽으로 찾은 모양까지 번호를 붙인다
+                if name == "scene" && args.get("marks").and_then(|v| v.as_bool()) == Some(true) {
+                    return detect_targets(server, &vm, &args);
+                }
                 if name == "read_text" || name == "scene" {
                     return linux_eyes(server, name, &vm, &args);
                 }
@@ -281,6 +286,11 @@ pub fn call(server: &mut Server, name: &str, mut args: Value) -> Res<Output> {
                     let mut result = server.agent_call(&vm.vmx, op, without_vm(args.clone()))?;
                     result["until"] = linux_wait_text(server, &vm, &until)?;
                     return plain(result);
+                }
+            } else {
+                // 이 Mac 이 만든 scene(detect)의 번호는 Windows 게스트에서도 여기서 좌표로 푼다
+                if args.get("scene").and_then(|v| v.as_u64()).map(|n| n >= 1_000_000).unwrap_or(false) {
+                    resolve_host_targets(server, &vm.vmx, &mut args)?;
                 }
             }
             //#endregion
@@ -433,6 +443,10 @@ pub fn call(server: &mut Server, name: &str, mut args: Value) -> Res<Output> {
             // gui 를 말하지 않으면 사용자가 앱에서 정한 시작 방식을 따른다(기본: 창과 함께)
             start_vm(&vm.vmx, args.get("gui").and_then(|v| v.as_bool()).unwrap_or_else(store::start_with_window))
         }
+        "detect" => {
+            let vm = resolve(&args)?;
+            detect_targets(server, &vm, &args)
+        }
         "text_locate" => {
             let vm = resolve(&args)?;
             let started = std::time::Instant::now();
@@ -522,6 +536,25 @@ pub fn call(server: &mut Server, name: &str, mut args: Value) -> Res<Output> {
         }
         "vm_screenshot" => {
             let vm = resolve(&args)?;
+            // text: 그림의 글줄을 이 Mac 에서 읽어 함께 싣는다 — 에이전트가 볼 수 없는 화면(로그인·잠금·UAC)에서 무엇이 떠 있는지 글로 알 수 있게.
+            //   그 화면에는 바깥에서 마우스를 보낼 길이 없다(재어 확인). 좌표는 키보드로 고를 때의 참고다
+            if args.get("text").and_then(|v| v.as_bool()) == Some(true) {
+                let mut out = host_shot(&vm.vmx, 8000)?;
+                if let Some((_, data)) = &out.image {
+                    let (iw, ih) = (out.result["image"]["w"].as_f64().unwrap_or(0.0), out.result["image"]["h"].as_f64().unwrap_or(0.0));
+                    let scale = out.result["screenPxPerImagePx"].as_f64().unwrap_or(1.0);
+                    let languages = ["ko-KR", "en-US"];
+                    let options = xware_host::ocr::Options::default();
+                    let lines = match xware_host::ocr::read_base64(data, iw, ih, &languages, &options) {
+                        Ok(l) => l,
+                        Err(first) => ocr_in_child(data, iw, ih, &languages, &options).map_err(|_| first)?,
+                    };
+                    out.result["lineColumns"] = json!(["text", "x", "y", "w", "h", "confidence"]);
+                    out.result["lines"] = lines.iter().map(|l| json!([l.text, ((l.rect.0 + l.rect.2 / 2.0) * scale).round() as i64, ((l.rect.1 + l.rect.3 / 2.0) * scale).round() as i64, (l.rect.2 * scale).round() as i64, (l.rect.3 * scale).round() as i64, (l.confidence as f64 * 100.0).round() / 100.0])).collect::<Vec<_>>().into();
+                    out.result["textNote"] = "Read by OCR on the Mac. On a sign-in, lock or UAC screen nothing can click from outside: use vm_key and vm_type (Tab, Enter, alt+y, alt+n).".into();
+                }
+                return Ok(out);
+            }
             host_shot(&vm.vmx, args.get("maxWidth").and_then(|v| v.as_u64()).unwrap_or(1280))
         }
         "vm_key" => {
@@ -1107,6 +1140,13 @@ fn login(server: &mut Server, args: &Value) -> Res<Output> {
     if host_keys_marker(&vm.vmx).exists() {
         return Err(Fail::new("host_keys_lost", format!("{HOST_KEYS_LOST} Nothing was typed.")));
     }
+    //#region 잇달아 틀리면 멈춘다 — 틀린 PIN·비밀번호를 되풀이해 치면 계정이 잠긴다(사용 보고: 틀린 값이 두 번 들어갔다)
+    let failures_path = store::vm_dir(&vm.vmx).join("sign-in-failures");
+    let failures: u32 = std::fs::read_to_string(&failures_path).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    if failures >= 2 && args.get("force").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(Fail::new("sign_in_blocked", format!("The stored {} was typed {failures} times in a row and the sign-in screen was still showing each time, so X Ware is not typing it again: more wrong attempts can lock the account. Check which sign-in method the screen asks for (vm_screenshot) and correct the stored PIN or password in the X Ware app (Settings); saving it clears this block. Pass force true to try once more anyway.", if is_pin { "PIN" } else { "password" })));
+    }
+    //#endregion
     store::journal("vm_login", &vm.vmx, if is_pin { "pin" } else { "password" }, "sent");
     let started = std::time::Instant::now();
     // 가림막을 걷고(이미 걷혔으면 빈칸 하나가 칸에 들어간다) 칸을 비운 뒤 친다
@@ -1164,8 +1204,19 @@ fn login(server: &mut Server, args: &Value) -> Res<Output> {
         std::thread::sleep(Duration::from_millis(500));
     }
     store::journal("vm_login", &vm.vmx, "", match signed_in { Some(true) => "ok", Some(false) => "failed", None => "unknown" });
+    // 재어서 틀린 것으로 나온 것만 센다. 들어갔으면 지운다
+    match signed_in {
+        Some(true) => {
+            let _ = std::fs::remove_file(&failures_path);
+        }
+        Some(false) => {
+            let _ = store::write_private(&failures_path, &(failures + 1).to_string());
+        }
+        None => {}
+    }
     plain(json!({
         "signedIn": signed_in,
+        "failedAttemptsInARow": if signed_in == Some(false) { Value::from(failures + 1) } else { Value::Null },
         "agentConnected": connected,
         "typed": if is_pin { "pin" } else { "password" },
         "signInScreenEvidence": evidence,
@@ -1356,6 +1407,99 @@ fn install(server: &mut Server, args: &Value) -> Res<Output> {
         "steps": steps.into_inner(),
         "note": if connected { Value::Null } else { "The agent was started but had not called in after 10 s. Read C:\\xware\\agent.log in the guest, or try desktop_info in a few seconds.".into() },
     }))
+}
+//#endregion
+
+//#region 그림을 보고 누를 것 찾기(detect) — 글줄(OCR)과 윤곽으로 찾은 모양을 한 목록으로 묶어 번호를 붙인다
+fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Output> {
+    use xware_host::pixels::{self, Box4};
+    let started = std::time::Instant::now();
+    let (data, (iw, ih), (rx, ry, rw, rh), source) = linux_frame(server, vm, args.get("region").filter(|r| r.is_object()))?;
+    if iw < 2.0 || ih < 2.0 {
+        return Err(Fail::new("capture_failed", "The screen picture is empty (the guest display may be off or locked)."));
+    }
+    let bytes = base64_decode(&data).ok_or_else(|| Fail::new("picture_failed", "the picture could not be decoded"))?;
+    let mut picture = pixels::decode(&bytes)?;
+    let languages = ["ko-KR", "en-US"];
+    let options = xware_host::ocr::Options::default();
+    let lines = match xware_host::ocr::read(&bytes, picture.w as f64, picture.h as f64, &languages) {
+        Ok(l) => l,
+        Err(first) => ocr_in_child(&data, picture.w as f64, picture.h as f64, &languages, &options).map_err(|_| first)?,
+    };
+    let text_boxes: Vec<Box4> = lines.iter().map(|l| Box4 { x: l.rect.0.round() as i32, y: l.rect.1.round() as i32, w: l.rect.2.round() as i32, h: l.rect.3.round() as i32 }).collect();
+    let shapes = pixels::detect(&picture, &text_boxes);
+    let shapes_ms = started.elapsed().as_millis() as u64;
+    //#region 한 목록으로: 모양(안에 든 글을 이름으로) + 글줄(모양 안에 통째로 든 줄은 그 모양이 대신한다)
+    struct Item { kind: &'static str, name: String, b: Box4, score: f64 }
+    let mut items: Vec<Item> = Vec::new();
+    let mut used = vec![false; lines.len()];
+    for s in &shapes {
+        let mut name = String::new();
+        for (i, t) in text_boxes.iter().enumerate() {
+            let whole = s.rect.overlap(t) as f64 >= t.area() as f64 * 0.6;
+            // 긴 글줄이 이 모양의 절반 넘게를 덮으면 그 글의 일부가 이름이다(어느 낱말인지는 모른다 — 줄 전체를 싣는다)
+            let partly = s.kind != "icon" && s.kind != "checkbox" && s.rect.overlap(t) as f64 >= s.rect.area() as f64 * 0.45;
+            if whole || partly {
+                if !name.is_empty() {
+                    name.push(' ');
+                }
+                name.push_str(&lines[i].text);
+                // 버튼·입력칸·체크박스가 품은 글은 따로 내지 않는다(같은 것을 두 번 세지 않게)
+                if s.kind != "box" && whole {
+                    used[i] = true;
+                }
+            }
+        }
+        items.push(Item { kind: s.kind, name, b: s.rect, score: (s.score as f64 * 100.0).round() / 100.0 });
+    }
+    if args.get("text").and_then(|v| v.as_bool()).unwrap_or(true) {
+        for (i, l) in lines.iter().enumerate() {
+            if !used[i] {
+                items.push(Item { kind: "text", name: l.text.clone(), b: text_boxes[i], score: (l.confidence as f64 * 100.0).round() / 100.0 });
+            }
+        }
+    }
+    items.sort_by_key(|it| (it.b.y / 16, it.b.x));
+    let kinds: Option<Vec<String>> = args.get("kinds").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect());
+    let words: Vec<String> = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
+    let max = args.get("maxTargets").and_then(|v| v.as_u64()).unwrap_or(120) as usize;
+    let total = items.len();
+    items.retain(|it| kinds.as_ref().map(|k| k.iter().any(|x| x == it.kind)).unwrap_or(true) && words.iter().all(|w| it.name.to_lowercase().contains(w)));
+    items.truncate(max);
+    //#endregion
+    let (sx, sy) = (rw / iw, rh / ih);
+    let mut rows: Vec<Value> = Vec::new();
+    let mut points: Vec<(i64, i64)> = Vec::new();
+    let mut counts: std::collections::BTreeMap<&str, u32> = Default::default();
+    for (i, it) in items.iter().enumerate() {
+        let (cx, cy) = it.b.center();
+        let (px, py) = ((rx + cx as f64 * sx).round() as i64, (ry + cy as f64 * sy).round() as i64);
+        rows.push(json!([i + 1, it.kind, it.name, px, py, (it.b.w as f64 * sx).round() as i64, (it.b.h as f64 * sy).round() as i64, it.score]));
+        points.push((px, py));
+        *counts.entry(it.kind).or_default() += 1;
+    }
+    let id = server.host_scenes.get(&vm.vmx).map(|(n, _)| n + 1).unwrap_or(1_000_001);
+    server.host_scenes.insert(vm.vmx.clone(), (id, points));
+    let marks = args.get("marks").and_then(|v| v.as_bool()).unwrap_or(true);
+    let mut image = None;
+    if marks {
+        let scale = if picture.w > 1800 { 3 } else { 2 };
+        for (i, it) in items.iter().enumerate() {
+            pixels::mark(&mut picture, it.b, i + 1, scale);
+        }
+        image = Some(("image/jpeg".to_string(), base64(&pixels::encode_jpeg(&picture, 72)?)));
+    }
+    Ok(Output {
+        result: json!({
+            "scene": id, "screen": { "x": rx as i64, "y": ry as i64, "w": rw as i64, "h": rh as i64 },
+            "image": if marks { json!({ "w": picture.w, "h": picture.h, "screenPxPerImagePx": sx }) } else { Value::Null },
+            "targetColumns": ["n", "kind", "name", "x", "y", "w", "h", "score"], "targets": rows,
+            "counts": { "found": total, "listed": rows.len(), "byKind": counts },
+            "pictureFrom": source, "elapsedMs": started.elapsed().as_millis() as u64, "lookMs": shapes_ms,
+            "note": "x, y are the centre in screen pixels; w, h the size. text targets were read by OCR (score is the recognizer's coarse confidence). The other kinds were found by following outlines in the picture: position and size are measured, kind is a guess from the shape, and score says how clearly the outline frames it. Match the number to the thing you mean in the marked picture before clicking. Click with target and scene.",
+        }),
+        image,
+    })
 }
 //#endregion
 

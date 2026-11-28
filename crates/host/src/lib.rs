@@ -5,6 +5,7 @@ pub mod fusion;
 pub mod hub;
 pub mod mks;
 pub mod ocr;
+pub mod pixels;
 pub mod store;
 pub mod update;
 

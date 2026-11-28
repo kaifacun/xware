@@ -279,7 +279,7 @@ fn save_credentials(vm: Option<String>, user: String, pass: String, pin: String,
         saved.push(account);
     }
     // 다시 저장했으면 「거절당했다」 기록을 지워 한 번 더 시도하게 한다
-    if saved.iter().any(|a| matches!(*a, "guest-user" | "guest-pass")) {
+    if saved.iter().any(|a| matches!(*a, "guest-user" | "guest-pass" | "guest-pin")) {
         xware_host::fusion::clear_rejections();
     }
     let c = creds::read(vm.as_deref());

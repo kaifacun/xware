@@ -170,6 +170,8 @@ pub fn clear_rejections() {
     if let Ok(dirs) = std::fs::read_dir(crate::store::root().join("vms")) {
         for d in dirs.flatten() {
             let _ = std::fs::remove_file(d.path().join("guest-account-rejected"));
+            // 틀린 로그인 횟수도 지운다 — 값을 고쳐 저장했으니 다시 쳐 볼 수 있다
+            let _ = std::fs::remove_file(d.path().join("sign-in-failures"));
         }
     }
 }
