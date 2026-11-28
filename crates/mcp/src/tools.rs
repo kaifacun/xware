@@ -164,6 +164,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "detect", title: "Find things to press by looking at the picture", description: "An extra pair of eyes for screens that expose nothing: it looks at a picture of the guest screen on the Mac and returns what LOOKS operable, as numbered targets with exact screen coordinates and sizes, plus (with marks, the default) the picture with those numbers drawn on it. It combines two readings: lines of text (OCR, role text) and shapes found by following outlines (kind input, button, checkbox, icon or box). So it also finds what scene cannot name: icon-only buttons, empty input fields, checkboxes, controls in custom-drawn apps, games, remote screens, and any Linux guest. Then act by number: click with target and scene, exactly as with scene. WHEN TO USE IT: when scene (or observe) gives you what you need, use that instead, because those names come from the app itself and are exact; reach for detect when the thing you want has no text or the window exposes nothing. WHAT IT IS NOT: the shapes come from rules about outlines, not from a trained model. Positions and sizes are measured; kind is a guess from the shape (a framed wide rectangle is called input or button, a small square checkbox, a small blob icon) and can be wrong, and things with no visible outline (flat text buttons, borderless fields) are missed. Decorative pictures can show up as icons. So look at the marked picture to see which number sits on the thing you mean before you click. name is the text found inside the shape, empty when there is none (inside an input it is the placeholder or the current value). label, given for input and checkbox, is the nearest short text beside it (left of or above an input, right of a checkbox), paired by position, so check it against the picture; query matches name or label, so query \"email\" with kinds [\"input\"] finds the field labelled Email. region limits the search, kinds keeps only some kinds, query keeps targets whose name contains the words, text false leaves the text lines out and returns shapes only. The scene number it returns goes stale like any other: call it again after the screen changes.", schema: || schema(json!({ "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "kinds": { "type": "array", "items": { "type": "string", "enum": ["text", "input", "button", "checkbox", "icon", "box"] } }, "query": { "type": "string" }, "text": { "type": "boolean", "default": true, "description": "Include lines of text as targets." }, "marks": { "type": "boolean", "default": true, "description": "Attach the picture with the numbers drawn on it." }, "maxTargets": { "type": "integer", "minimum": 1, "maximum": 400, "default": 120 } }), &[]) },
     Tool { name: "text_locate", title: "Find text on screen", description: "Find where a piece of visible text is on the guest screen and get the exact box of just those characters: start (the left edge of the first character) and end (the right edge of the last one) in screen pixels, the box, and the line it was found in. Works in any app and on any guest, because it reads a picture of the screen on the Mac (OCR, Korean and English): it does not need the app to expose anything. Use it before selecting, clicking inside a sentence, or dragging from one word to another. Matching ignores case; give the text as it appears. Several matches come back top to bottom; region narrows the search. OCR can misread, so a text that is on screen can fail to match: try a shorter, plainer piece of it. The boxes come from the recognizer and are close but not pixel-exact.", schema: || schema(json!({ "query": { "type": "string" }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "exact": { "type": "boolean", "default": false, "description": "Read without dictionary correction (names, codes)." } }), &["query"]) },
     Tool { name: "select_text", title: "Select text on screen", description: "Select a piece of visible text the way a person does and prove what got selected. It finds the text (as text_locate does), clicks at its start, shift-clicks at its end, copies the selection and compares it with what you asked for; when it is off by a character or two it fixes the end with Shift+Left or Shift+Right or re-places the start, up to three times, and then puts the clipboard back. The result carries selected (true only when the copied text equals the query, ignoring case and spacing), expected, actual, method and corrections. The selection is left in place, so the next key acts on it (typing replaces it, Delete removes it, Ctrl+C copies it). occurrence picks which match when the text appears more than once (1 is the first, top to bottom). It needs an app where a click places the caret, Shift+click extends the selection and Ctrl+C copies: editors, documents, plain text on a web page. CAUTION: it CLICKS on the text, so on a link, a button, a tab or a menu item that click activates it (a link navigates away) instead of selecting; use it only on text that is not itself clickable. It does not work in a terminal (Ctrl+C interrupts there) or on text that cannot be selected.", schema: || schema(json!({ "query": { "type": "string" }, "occurrence": { "type": "integer", "minimum": 1, "default": 1 }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "exact": { "type": "boolean", "default": false } }), &["query"]) },
+    Tool { name: "fill", title: "Fill one or more input fields", description: "Fill form fields in one call: for each field it clicks the field (or moves there with Tab), selects what is in it, and pastes the new text. Use it instead of click + press_key + paste_text per field: a form of ten fields is one call instead of thirty. Each entry of fields names where the field is (x and y, or target with the top-level scene from scene or detect) or, when the field follows the previous one in keyboard order, tab: how many times to press Tab from the previous field instead of clicking. text is what the field should hold afterwards; an empty text clears the field. clear false keeps what is there and pastes at the caret. then presses a key after the field is filled: tab or enter. The text goes in through the clipboard (exact, any language) and the guest clipboard is put back at the end. It does not check what the field holds afterwards: read the form back (read_text, or scene on Windows) when it matters, especially when you moved with tab, because the number of Tab stops between two fields depends on the buttons and switches between them. It stops at the first field that fails and reports how many were filled.", schema: || schema(json!({ "fields": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "target": { "type": "integer" }, "tab": { "type": "integer", "minimum": 1, "maximum": 30, "description": "Reach this field by pressing Tab this many times from the previous one, instead of clicking." }, "text": { "type": "string" }, "clear": { "type": "boolean", "default": true }, "then": { "type": "string", "enum": ["tab", "enter"] } }, "required": ["text"] } }, "scene": { "type": "integer" } }), &["fields"]) },
     Tool { name: "paste_text", title: "Paste text", description: "Put text into whatever has keyboard focus by pasting it: the fastest way to enter anything longer than a few words, and exact for Korean and other non-Latin text in any app. One call puts the text on the guest's clipboard, presses the paste shortcut and then puts the previous clipboard text back. It takes a fraction of a second whatever the length (type_text takes tens of milliseconds a character). Use type_text instead when the target reacts to each keystroke (search-as-you-type, games, password fields that refuse pasting) and for short text. terminal true pastes with Ctrl+Shift+V, which Linux terminals need. A newline in the text is pasted as a newline, so in a chat box or a shell it may send or run what you pasted: check where the focus is. Sent, not confirmed: look at the screen.", schema: || schema(merge(json!({ "text": { "type": "string", "maxLength": 200000 }, "terminal": { "type": "boolean", "default": false, "description": "Paste with Ctrl+Shift+V (Linux terminals)." }, "restoreClipboard": { "type": "boolean", "default": true } }), after_props()), &["text"]) },
     Tool { name: "clipboard_set", title: "Set the clipboard", description: "Put text on the guest's clipboard, replacing what was there. Followed by press_key v + ctrl this pastes long or non-Latin text in one step, much faster than type_text.", schema: || schema(json!({ "text": { "type": "string", "maxLength": 200000 } }), &["text"]) },
     Tool { name: "launch", title: "Open a program, document or URL", description: "Open something the way double-clicking it in Explorer would: a program (full path, or a name on PATH such as notepad.exe), a document, a folder, or a URL (opens in the default browser). args is one string of command-line arguments. pid is null when an already running program took it. It is a gesture: it takes until, see and targets like click, so launch with until { process, fresh: true } returns when the new window is up. A program that asks for elevation raises a UAC prompt on the secure desktop: answer it with vm_key.", schema: || schema(merge(json!({ "path": { "type": "string" }, "args": { "type": "string" }, "cwd": { "type": "string" } }), after_props()), &["path"]) },
@@ -457,6 +458,10 @@ pub fn call(server: &mut Server, name: &str, mut args: Value) -> Res<Output> {
         "select_text" => {
             let vm = resolve(&args)?;
             plain(select_text(server, &vm, &args)?)
+        }
+        "fill" => {
+            let vm = resolve(&args)?;
+            plain(fill_fields(server, &vm, &args)?)
         }
         "paste_text" => {
             let vm = resolve(&args)?;
@@ -1716,6 +1721,83 @@ pub fn paste_into_guest(server: &mut Server, vmx: &str, text: &str, terminal: bo
     }
     let ms = started.elapsed().as_millis() as u64;
     Ok((json!({ "pasted": true, "chars": text.chars().count(), "shortcut": if terminal { "ctrl+shift+v" } else { "ctrl+v" }, "clipboardRestored": restored, "elapsedMs": ms, "after": pressed.get("after").cloned().unwrap_or(Value::Null), "note": "Sent, not confirmed: an app can refuse a paste. Look at the screen." }), ms))
+}
+//#endregion
+
+//#region 입력 칸 여러 개를 한 번에 채운다(fill) — 칸마다 누르기·모두 선택·붙여넣기를 이 Mac 에서 이어 보낸다
+fn fill_fields(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Value> {
+    let started = std::time::Instant::now();
+    let fields = args.get("fields").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if fields.is_empty() {
+        return Err(Fail::new("bad_args", "fields is empty."));
+    }
+    let vmx = vm.vmx.clone();
+    // 게스트 클립보드는 한 번만 기억했다가 끝에 되돌린다(칸마다 되돌리면 칸당 0.3초가 더 든다)
+    let before = server.agent_call(&vmx, "clipboard_get", json!({})).ok().and_then(|r| r["text"].as_str().map(|s| s.to_string()));
+    let quick = 120u64;
+    let mut done = 0usize;
+    let mut failed: Option<Value> = None;
+    for (i, f) in fields.iter().enumerate() {
+        let step = (|| -> Res<()> {
+            let text = f.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            //#region 칸으로 간다: Tab 으로, 또는 눌러서
+            if let Some(n) = f.get("tab").and_then(|v| v.as_u64()) {
+                server.agent_call(&vmx, "key", json!({ "key": "tab", "count": n, "settleMs": quick }))?;
+            } else {
+                let mut at = json!({ "settleMs": quick });
+                for k in ["x", "y", "target"] {
+                    if let Some(v) = f.get(k) {
+                        at[k] = v.clone();
+                    }
+                }
+                if at.get("target").is_some() {
+                    if let Some(scene) = args.get("scene") {
+                        at["scene"] = scene.clone();
+                    }
+                    // Windows 의 scene 번호는 에이전트가 풀고, 이 Mac 이 만든 번호(detect·Linux scene)는 여기서 좌표로 푼다
+                    let host_made = at.get("scene").and_then(|v| v.as_u64()).map(|n| n >= 1_000_000).unwrap_or(false);
+                    if host_made || fusion::is_linux_guest(&vmx) {
+                        resolve_host_targets(server, &vmx, &mut at)?;
+                    }
+                } else if at.get("x").is_none() || at.get("y").is_none() {
+                    return Err(Fail::new("bad_args", format!("fields[{i}] needs x and y, a target, or tab.")));
+                }
+                server.agent_call(&vmx, "click", at)?;
+            }
+            //#endregion
+            if f.get("clear").and_then(|v| v.as_bool()).unwrap_or(true) {
+                server.agent_call(&vmx, "key", json!({ "key": "a", "modifiers": ["ctrl"], "settleMs": quick }))?;
+                if text.is_empty() {
+                    server.agent_call(&vmx, "key", json!({ "key": "delete", "settleMs": quick }))?;
+                }
+            }
+            if !text.is_empty() {
+                server.agent_call(&vmx, "clipboard_set", json!({ "text": text }))?;
+                std::thread::sleep(Duration::from_millis(60));
+                server.agent_call(&vmx, "key", json!({ "key": "v", "modifiers": ["ctrl"], "settleMs": quick }))?;
+                // 붙여 넣는 쪽이 클립보드를 읽어 갈 틈
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            if let Some(k) = f.get("then").and_then(|v| v.as_str()) {
+                server.agent_call(&vmx, "key", json!({ "key": k, "settleMs": quick }))?;
+            }
+            Ok(())
+        })();
+        match step {
+            Ok(()) => done += 1,
+            Err(e) => {
+                failed = Some(json!({ "field": i, "error": e.code, "message": e.message }));
+                break;
+            }
+        }
+    }
+    let restored = match &before {
+        Some(b) => server.agent_call(&vmx, "clipboard_set", json!({ "text": b })).is_ok().into(),
+        None => Value::from("nothing to put back (the clipboard held no text)"),
+    };
+    store::journal("fill", &vmx, &format!("{done}/{} fields", fields.len()), if failed.is_none() { "ok" } else { "partial" });
+    Ok(json!({ "filled": done, "of": fields.len(), "failed": failed, "clipboardRestored": restored, "elapsedMs": started.elapsed().as_millis() as u64,
+        "note": "Nothing here was read back. When a field was reached with tab, check the form afterwards: a miscounted Tab puts every later text one field off." }))
 }
 //#endregion
 
