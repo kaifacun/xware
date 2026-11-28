@@ -571,7 +571,16 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
     //#region 3. 자격 증명
     let cr = creds::read();
     let mut missing: Vec<String> = Vec::new();
+    // 화면이 「무엇이 비었는지」를 정확히 말할 수 있게 이름도 따로 싣는다
+    let mut missing_ids: Vec<&str> = Vec::new();
+    if cr.guest_user.is_none() {
+        missing_ids.push("user");
+    }
+    if cr.guest_pass.is_none() {
+        missing_ids.push("pass");
+    }
     if fusion::is_encrypted(&vm.vmx) && cr.encryption_pass.is_none() {
+        missing_ids.push("encryption");
         missing.push("security add-generic-password -U -s xware -a encryption-pass -w    (the VM's encryption password)".into());
     }
     if cr.guest_user.is_none() {
@@ -584,7 +593,9 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
         let mut steps = vec![KEYCHAIN_HOW.to_string()];
         steps.extend(missing);
         steps.push("Then call doctor again.".into());
-        out.push(with_fix(check("credentials", "Credentials", "fail", format!("Missing {} value(s). Guest account source: {}; encryption password source: {}.", steps.len() - 2, cr.guest_source, cr.encryption_source)), "user", &steps));
+        let mut c = check("credentials", "Credentials", "fail", format!("Missing: {}. Guest account source: {}; encryption password source: {}.", missing_ids.join(", "), cr.guest_source, cr.encryption_source));
+        c["missing"] = json!(missing_ids);
+        out.push(with_fix(c, "user", &steps));
         skip(&mut out, &REST[2..], "Needs the credentials first.");
         return out;
     }

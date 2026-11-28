@@ -55,6 +55,13 @@ const CHECKS = {
   snapshot: { title: '스냅샷', warn: '스냅샷이 없어 문제가 생겼을 때 되돌릴 수 없습니다.', action: 'snapshot', actionLabel: '스냅샷 만들기' },
 };
 const MAIN_STEPS = ['fusion', 'vm', 'credentials', 'power', 'tools', 'signin', 'agent'];
+const CRED_NAMES = { user: 'Windows 사용자 이름', pass: 'Windows 비밀번호', encryption: 'VM 암호화 비밀번호' };
+// 점검 결과의 missing 을 화면 문구로 — 무엇이 비었는지 정확히 말한다
+const missingCreds = (c) => ((c && c.missing) || []).map((k) => CRED_NAMES[k] || k);
+const failText = (c, meta) => {
+  const m = c && c.id === 'credentials' ? missingCreds(c) : [];
+  return m.length ? `${m.join(', ')}이(가) 저장되어 있지 않습니다.` : meta.fail;
+};
 const checkOf = (id) => (state.doc && state.doc.checks || []).find((c) => c.id === id);
 const currentVm = () => ((state.pre && state.pre.status && state.pre.status.vms) || []).find((v) => v.present) || null;
 //#endregion
@@ -90,7 +97,7 @@ function renderHero() {
   hero.replaceChildren(
     el('div', { class: 'hero-icon', html: ICON.warn }),
     el('div', {}, el('div', { class: 'hero-title' }, err ? '점검을 실행할 수 없습니다' : `조치가 필요합니다 — ${meta.title || (first && first.title) || ''}`),
-      el('div', { class: 'hero-sub' }, err || meta.fail || (first && first.found) || '')),
+      el('div', { class: 'hero-sub' }, err || failText(first, meta) || (first && first.found) || '')),
     el('div', { class: 'spacer' }),
     auto ? el('button', { class: 'btn primary', onclick: (e) => runFix(e.currentTarget) }, '자동 해결') : el('button', { class: 'btn primary', onclick: () => go('doctor') }, '해결 방법 보기'));
   pill.className = 'pill bad';
@@ -178,10 +185,12 @@ function renderDoctor() {
   if (err) { box.replaceChildren(el('div', { class: 'check fail' }, el('div', { class: 'ico', html: ICON.fail }), el('div', {}, el('div', { class: 'check-title' }, '점검을 실행할 수 없습니다'), el('div', { class: 'check-found' }, err)))); return; }
   box.replaceChildren(...(d.checks || []).map((c) => {
     const meta = CHECKS[c.id] || { title: c.title };
-    const text = c.status === 'skipped' ? '앞 단계를 먼저 해결해야 합니다.' : meta[c.status] || c.found;
+    const text = c.status === 'skipped' ? '앞 단계를 먼저 해결해야 합니다.' : (c.status === 'fail' && failText(c, meta)) || meta[c.status] || c.found;
     const body = el('div', {}, el('div', { class: 'check-title' }, meta.title || c.title), el('div', { class: 'check-found' }, text));
     const auto = c.fix && c.fix.by === 'doctor';
-    if (c.status === 'fail' && !auto && meta.steps) body.append(el('ol', {}, meta.steps.map((s) => el('li', { html: s }))));
+    const need = c.id === 'credentials' ? missingCreds(c) : [];
+    const steps = need.length ? [`[설정] 탭에서 <b>${need.join('</b>, <b>')}</b>을(를) 입력하고 [키체인에 저장]을 누릅니다.`] : meta.steps;
+    if (c.status === 'fail' && !auto && steps) body.append(el('ol', {}, steps.map((s) => el('li', { html: s }))));
     if (c.status === 'fail' && auto) body.append(el('div', { class: 'check-found', style: 'margin-top:6px' }, '[자동 해결]로 바로 해결할 수 있습니다.'));
     if (c.status !== 'skipped' && c.status !== 'ok' && c.found) body.append(el('details', {}, el('summary', {}, '세부 정보'), el('div', { class: 'mono', style: 'margin-top:6px' }, c.found, c.fix && !meta.steps ? ' ' + (c.fix.steps || []).join(' ') : '')));
     let side = el('span');
@@ -263,9 +272,13 @@ function renderSettings() {
   const p = state.pre;
   const c = (p.status || {}).credentials || {};
   const src = { env: '환경 변수', env_file: '.env 파일', keychain: '키체인', none: null };
-  const ok = c.guest && c.guest !== 'none';
+  // 진단과 같은 기준으로 말한다 — 계정만 보고 「저장됨」이라 하면 암호화 비밀번호가 빠진 것을 가린다
+  const dc = checkOf('credentials');
+  const need = dc && dc.status === 'fail' ? missingCreds(dc) : [];
+  const ok = !need.length && c.guest && c.guest !== 'none';
   $('credChip').className = `chip ${ok ? 'ok' : 'bad'}`;
-  $('credChip').textContent = ok ? `저장됨 · ${src[c.guest] || ''}` : '저장되지 않음';
+  $('credChip').textContent = ok ? `저장됨 · ${src[c.guest] || ''}` : need.length ? `필요: ${need.join(', ')}` : '저장되지 않음';
+  for (const k of ['user', 'pass', 'encryption']) $('creds').elements[k].classList.toggle('need', !!(dc && dc.status === 'fail' && (dc.missing || []).includes(k)));
   const f = (p.status || {}).fusion || {};
   const hub = (p.status || {}).hub;
   const rows = [
