@@ -307,7 +307,10 @@ function vmActions(v) {
   const act = (action, label, cls = '') => el('button', { class: `btn ${cls}`, onclick: (e) => vmAction(action, e.currentTarget, v.vmx) }, label);
   const actions = el('div', { class: 'actions' });
   if (!v.present) actions.append(el('span', { class: 'muted' }, '가상 머신 파일을 찾을 수 없습니다. 외장 디스크 연결을 확인하세요.'));
-  else if (power !== 'running') actions.append(act('start', power === 'suspended' ? '재개' : '시작', 'primary'), power === 'suspended' ? null : act('start_headless', '창 없이 시작'));
+  else if (power !== 'running') {
+    actions.append(act('start', power === 'suspended' ? '재개' : '시작', 'primary'));
+    if (power !== 'suspended') actions.append(act('start_headless', '창 없이 시작'));
+  }
   else {
     // 창: 창이 있으면 앞으로 가져오고, 창 없이 돌고 있으면 껐다 켜야 한다(도는 VM 에는 창을 붙일 수 없다) — 두 번 눌러 확인
     const win = (d.state || {}).window;
