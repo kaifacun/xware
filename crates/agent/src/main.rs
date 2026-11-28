@@ -169,6 +169,9 @@ fn session(config: &Config, lease: &Arc<Mutex<Lease>>, gesture: &Arc<Mutex<()>>,
     let addr = config.hub.parse().map_err(|e| format!("bad hub address {:?}: {e}", config.hub))?;
     let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(4)).map_err(|e| format!("connect: {e}"))?;
     let _ = stream.set_nodelay(true);
+    // 줄이 죽었는지 OS 가 알아채게 한다. 실측(2026-11-28): 스냅샷으로 되돌려 재개된 게스트의 에이전트는 죽은 줄을 붙든 채 영영 다시 걸지 않았다
+    //   (오가는 것이 없으면 읽기는 끝없이 기다린다). 10초 조용하면 5초마다 확인하게 한다
+    let _ = socket2::SockRef::from(&stream).set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(Duration::from_secs(10)).with_interval(Duration::from_secs(5)));
     let writer = Arc::new(Mutex::new(stream.try_clone().map_err(|e| e.to_string())?));
     let mut reader = BufReader::new(stream);
 

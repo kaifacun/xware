@@ -81,18 +81,37 @@ fn mcp_registered() -> Value {
 /// 앱이 업데이트되면 파일은 바뀌지만, AI 클라이언트가 이미 띄워 둔 MCP 서버 프로세스는 이전 버전 그대로 돈다 — 다시 연결해야 새 것이 된다.
 /// `hub`·`call`·`doctor` 로 뜬 것은 세지 않는다(허브는 스스로 바뀌고, 나머지는 곧 끝난다). 알 수 없으면 None
 fn stale_mcp_servers(mcp: &std::path::Path) -> Option<u64> {
+    stale_mcp_pids(mcp).map(|p| p.len() as u64)
+}
+
+/// 이전 버전으로 돌고 있는 MCP 서버를 끝낸다(사용자가 버튼을 눌렀을 때만). AI 클라이언트는 다음 연결 때 새 서버를 띄운다
+#[tauri::command(async)]
+fn stop_stale_mcp() -> Value {
+    let Some(mcp) = mcp_path() else { return json!({ "error": "mcp_binary_missing", "message": "xware-mcp was not found." }) };
+    let pids = stale_mcp_pids(&mcp).unwrap_or_default();
+    let mut stopped = 0;
+    for pid in &pids {
+        if Command::new("/bin/kill").arg(pid.to_string()).status().map(|s| s.success()).unwrap_or(false) {
+            stopped += 1;
+        }
+    }
+    json!({ "found": pids.len(), "stopped": stopped })
+}
+
+fn stale_mcp_pids(mcp: &std::path::Path) -> Option<Vec<u32>> {
     // 「이 Mac 에 놓인 때」를 쓴다(ctime). 실측(2026-11-28): 업데이트로 설치된 파일의 수정 시각은 **빌드한 때**라서,
     //   빌드 뒤·설치 전에 뜬 이전 서버를 놓친다. ctime 은 설치한 때다
     use std::os::unix::fs::MetadataExt;
     let placed = std::fs::metadata(mcp).ok()?.ctime();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
     let age = (now - placed).max(0) as u64;
-    let out = Command::new("/bin/ps").args(["-axo", "etime=,command="]).output().ok()?;
+    let out = Command::new("/bin/ps").args(["-axo", "pid=,etime=,command="]).output().ok()?;
     let name = mcp.file_name()?.to_string_lossy().to_string();
-    let mut stale = 0;
+    let mut stale = Vec::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let line = line.trim();
-        let Some((etime, command)) = line.split_once(' ') else { continue };
+        let Some((pid, rest)) = line.split_once(' ') else { continue };
+        let Some((etime, command)) = rest.trim().split_once(' ') else { continue };
         let command = command.trim();
         // 인자 없이 뜬 것만이 MCP 서버다(표준 입출력으로 말한다)
         if !command.ends_with(&name) {
@@ -102,7 +121,9 @@ fn stale_mcp_servers(mcp: &std::path::Path) -> Option<u64> {
         let (days, rest) = etime.split_once('-').map(|(d, r)| (d.parse::<u64>().unwrap_or(0), r)).unwrap_or((0, etime));
         let secs = rest.split(':').fold(0u64, |acc, p| acc * 60 + p.parse::<u64>().unwrap_or(0)) + days * 86400;
         if secs > age {
-            stale += 1;
+            if let Ok(pid) = pid.parse::<u32>() {
+                stale.push(pid);
+            }
         }
     }
     Some(stale)
@@ -291,6 +312,20 @@ fn hub_call(slot: &std::sync::Mutex<Option<xware_host::agent::Hub>>, vm: &str, o
     }
 }
 
+/// 설정 화면: VM 시작 방식
+#[tauri::command]
+fn get_settings() -> Value {
+    json!({ "startWithWindow": xware_host::store::start_with_window() })
+}
+
+#[tauri::command]
+fn set_start_with_window(on: bool) -> Value {
+    match xware_host::store::set_start_with_window(on) {
+        Ok(()) => json!({ "startWithWindow": on }),
+        Err(e) => json!({ "error": "store_failed", "message": e.to_string() }),
+    }
+}
+
 /// 시험 이음새의 기록: XWARE_TEST_SCRIPT 옆의 `<경로>.log` 에 한 줄 적는다. 환경 변수가 없으면 아무 일도 하지 않는다
 #[tauri::command]
 fn test_log(text: String) {
@@ -381,7 +416,7 @@ fn main() {
     // 지난 업데이트가 남긴 옛 번들을 치운다(새 앱이 뜬 뒤에야 지운다 — 뜨지 못했으면 옛 것이 남아 있다)
     update::cleanup_backup();
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![test_log, viewer_frame, viewer_input, update_check, update_install, preflight, doctor, register_claude, vm_detail, screen, act, save_credentials, tray_status])
+        .invoke_handler(tauri::generate_handler![get_settings, set_start_with_window, stop_stale_mcp, test_log, viewer_frame, viewer_input, update_check, update_install, preflight, doctor, register_claude, vm_detail, screen, act, save_credentials, tray_status])
         .setup(|app| {
             tray_setup(app.handle())?;
             //#region 시험 이음새: XWARE_TEST_SCRIPT 가 가리키는 JS 를 창이 뜬 뒤 실행한다(마우스 없이 화면 동작을 재려는 것). 결과는 test_log 로 적는다

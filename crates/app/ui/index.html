@@ -108,6 +108,14 @@
         </form>
       </div>
       <div class="card">
+        <div class="card-head"><h2>가상 머신 시작 방식</h2></div>
+        <div class="choice">
+          <label><input type="radio" name="startMode" value="window"><div><b>VMware Fusion 창과 함께</b><span class="muted">VMware Fusion 창에서도 직접 조작할 수 있습니다. 단, 그 창을 닫으면 VMware Fusion이 가상 머신을 일시 중지합니다.</span></div></label>
+          <label><input type="radio" name="startMode" value="headless"><div><b>창 없이 (백그라운드)</b><span class="muted">창이 뜨지 않습니다. 화면 보기와 조작은 [원격 제어]에서 합니다. 나중에 VMware Fusion 창이 필요하면 가상 머신을 다시 시작해야 합니다.</span></div></label>
+        </div>
+        <p class="muted" style="margin-top:10px">이 앱의 [시작]·[자동 해결]과 AI 에이전트가 가상 머신을 켤 때 적용됩니다.</p>
+      </div>
+      <div class="card">
         <div class="card-head"><h2>구성 요소</h2></div>
         <div class="facts" id="components"></div>
       </div>

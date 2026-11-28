@@ -457,7 +457,10 @@ function vmActions(v) {
     else if (!connected) actions.append(act('install', '에이전트 설치', 'primary'), act('login', 'Windows 로그인'));
     else actions.append(act('install', '에이전트 업데이트'));
     if (drv) actions.append(act('release', '제어 해제'));
-    actions.append(act('snapshot', '스냅샷 만들기'), act('suspend', '일시 중지'), confirmBtn('종료', '게스트를 종료합니다 — 한 번 더 클릭', (b) => vmAction('stop', b, v.vmx)));
+    // Linux 게스트는 일시 중지 뒤 재개에서 깨어나지 못했다(실측) — 버튼을 내지 않는다
+    actions.append(act('snapshot', '스냅샷 만들기'));
+    if (!isLinux(v)) actions.append(act('suspend', '일시 중지'));
+    actions.append(confirmBtn('종료', '게스트를 종료합니다 — 한 번 더 클릭', (b) => vmAction('stop', b, v.vmx)));
   }
   return actions;
 }
@@ -484,7 +487,13 @@ function renderConnect() {
   const stale = p.staleMcpServers || 0;
   const other = (p.registeredIn || {}).claude === 'other';
   const notes = [];
-  if (stale) notes.push(el('div', {}, el('b', {}, `실행 중인 MCP 서버 ${stale}개가 이전 버전입니다`), 'X Ware가 업데이트되었지만 AI 클라이언트가 이전 MCP 서버를 계속 쓰고 있습니다. Claude Code에서는 /mcp 를 입력해 xware를 다시 연결하거나 세션을 다시 시작하세요. 다른 클라이언트는 다시 시작하면 됩니다.'));
+  if (stale) notes.push(el('div', {}, el('b', {}, `실행 중인 MCP 서버 ${stale}개가 이전 버전입니다`),
+    'X Ware가 업데이트되었지만, 열려 있는 AI 클라이언트 세션이 이전 MCP 서버를 계속 쓰고 있습니다. [다시 등록]으로는 바뀌지 않습니다. 해당 세션에서 다시 연결해야 합니다: Claude Code에서는 /mcp 를 입력해 xware를 다시 연결하거나 세션을 다시 시작하세요.',
+    el('div', { style: 'margin-top:8px' }, el('button', { class: 'btn small', onclick: async (e) => {
+      const r = await busy(e.currentTarget, () => invoke('stop_stale_mcp'));
+      toast(errorOf(r) || `이전 MCP 서버 ${r.stopped}개를 종료했습니다. AI 클라이언트에서 /mcp 로 다시 연결하면 새 버전으로 시작됩니다.`, !!errorOf(r));
+      refresh();
+    } }, '이전 MCP 서버 종료'))));
   if (other) notes.push(el('div', {}, el('b', {}, 'Claude Code에 다른 경로의 MCP 서버가 등록되어 있습니다'), '아래 [이 앱으로 다시 등록]을 눌러 이 앱의 MCP 서버로 바꾸세요.'));
   $('mcpNotice').hidden = !notes.length;
   $('mcpNotice').replaceChildren(...notes);
@@ -605,6 +614,13 @@ document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('clic
   navigator.clipboard.writeText($(b.dataset.copy).textContent);
   toast('클립보드에 복사했습니다.');
 }));
+//#region 설정: 가상 머신 시작 방식
+invoke('get_settings').then((r) => { document.querySelectorAll('input[name=startMode]').forEach((i) => { i.checked = (i.value === 'window') === !!r.startWithWindow; }); });
+document.querySelectorAll('input[name=startMode]').forEach((i) => i.addEventListener('change', async () => {
+  const r = await invoke('set_start_with_window', { on: i.value === 'window' });
+  toast(errorOf(r) || (r.startWithWindow ? '가상 머신을 VMware Fusion 창과 함께 시작합니다.' : '가상 머신을 창 없이 시작합니다.'), !!errorOf(r));
+}));
+//#endregion
 $('creds').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = new FormData(e.target);
