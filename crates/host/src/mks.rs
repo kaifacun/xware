@@ -219,15 +219,48 @@ pub fn parse_combo(combo: &str) -> Res<(u8, u8)> {
 /// ★ 못 치는 글자가 하나라도 있으면 **하나도 치기 전에** 거절한다 — 반만 들어간 글을 남기지 않는다
 pub fn type_text(vmx: &str, text: &str) -> Res<usize> {
     let keys: Vec<(u8, bool)> = text.chars().map(usage_for_char).collect::<Option<Vec<_>>>().ok_or_else(|| Fail::new("untypable_text", "The text holds a character that is not on a US keyboard (for example Korean or an accented letter). The outside keyboard sends key codes, not characters; nothing was typed."))?;
-    // ★ 쉼 없이 보내면 Shift 가 가끔 빠진다(실측: 6번에 1번, 소문자 뒤 첫 대문자가 소문자로 나왔다).
-    //   글쇠 사이에 쉬고, Shift 가 바뀌는 자리에서는 더 쉰다
-    let mut last_shift = false;
-    for (i, (usage, shift)) in keys.iter().enumerate() {
+    // 실측(2026-11-28, Ubuntu 26.04 게스트의 터미널, 214자): 글쇠마다 vmcli 를 한 번씩 부르면 글자당 150ms 쯤 든다(149자에 23초).
+    //   `sendKeySequence` 는 글 한 토막을 한 번에 보낸다 — 1글자씩 4.4~5.2초(4/4 일치), 4글자씩 + 20ms 쉼 2.4초(4/4 일치),
+    //   8글자 이상은 4번 모두 글자가 빠졌다. 리눅스 게스트는 4글자씩 보내고 사이에 20ms 쉰다(잰 그대로). 줄바꿈·탭은 글쇠로 보낸다
+    // 실측(2026-11-28, Windows 11 ARM 게스트의 메모장, 218자): 4글자씩 보내면 세 번 모두 틀렸다 — Shift 가 빠지고(: → ;, A → a) 글자가 사라졌다.
+    //   Shift 상태가 같은 글자끼리만 한 토막으로 묶고, Shift 가 바뀌는 자리에서는 더 쉰다. 토막 크기와 쉼은 게스트 OS 마다 잰 값을 쓴다
+    let linux = crate::fusion::is_linux_guest(vmx);
+    let env_usize = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
+    // 시험 이음새: XWARE_TEST_TYPE_CHUNK · XWARE_TEST_TYPE_GAP_MS · XWARE_TEST_TYPE_SHIFT_GAP_MS 로 값을 바꿔 잰다
+    let chunk = env_usize("XWARE_TEST_TYPE_CHUNK").unwrap_or(if linux { 4 } else { 1 }) as usize;
+    // Windows(218자, 한 글자씩): 쉼 25/90ms 20.8초 3/3 · 10/60ms 14.3초 3/3 · 0/40ms 12.1초 4/4 · 0/15ms 10.6초 4/4 · 0/0ms 9.7초 4/4 일치.
+    //   2글자·4글자 토막은 Shift 가 같은 글자끼리 묶어도 0/3 이었다. 쉼 0 에 Shift 가 바뀌는 자리만 30ms 로 둔다(걸리는 시간은 거의 vmcli 를 띄우는 시간이다)
+    let gap = env_usize("XWARE_TEST_TYPE_GAP_MS").unwrap_or(if linux { 20 } else { 0 });
+    let shift_gap = env_usize("XWARE_TEST_TYPE_SHIFT_GAP_MS").unwrap_or(if linux { 20 } else { 30 });
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    let mut last_shift: Option<bool> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        let shift = keys[i].1;
         if i > 0 {
-            std::thread::sleep(Duration::from_millis(if *shift != last_shift { 90 } else { 25 }));
+            std::thread::sleep(Duration::from_millis(if last_shift.is_some_and(|l| l != shift) { shift_gap } else { gap }));
         }
-        key(vmx, *usage, if *shift { SHIFT } else { 0 })?;
-        last_shift = *shift;
+        if c == '\n' || c == '\t' {
+            key(vmx, if c == '\n' { 40 } else { 43 }, 0)?;
+            i += 1;
+            last_shift = Some(false);
+            continue;
+        }
+        let mut end = i;
+        while end < chars.len() && end - i < chunk.max(1) && chars[end] != '\n' && chars[end] != '\t' && keys[end].1 == shift {
+            end += 1;
+        }
+        let piece: String = chars[i..end].iter().collect();
+        if piece.starts_with('-') || piece.len() == 1 && chunk <= 1 {
+            // 한 글자는 글쇠 사건으로 보낸다('-' 로 시작하는 토막은 vmcli 가 옵션으로 읽을 수 있다)
+            key(vmx, keys[i].0, if shift { SHIFT } else { 0 })?;
+            end = i + 1;
+        } else {
+            vmcli(vmx, &["MKS", "sendKeySequence", &piece], Duration::from_secs(15))?;
+        }
+        last_shift = Some(shift);
+        i = end;
     }
     Ok(keys.len())
 }

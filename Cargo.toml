@@ -4,7 +4,7 @@ members = ["crates/proto", "crates/agent", "crates/host", "crates/mcp", "crates/
 exclude = ["scripts/probe/rsprobe"]
 
 [workspace.package]
-version = "0.1.12"
+version = "0.1.13"
 edition = "2021"
 license = "MIT"
 

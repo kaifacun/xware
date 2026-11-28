@@ -77,6 +77,23 @@ fn keychain(account: &str) -> Option<String> {
 
 /// `vmx` 의 자격 증명을 읽는다. `None` 이면 공통 계정만 본다(어느 VM 인지 모르는 자리)
 pub fn read(vmx: Option<&str>) -> Creds {
+    // 잠깐(2초) 기억해 둔다: 키체인은 값 하나를 읽을 때마다 `security` 를 한 번 띄우는데, 호스트 키보드로 글을 칠 때는
+    //   토막마다 이 함수가 불려 그 시간이 타자 시간의 절반을 넘었다(실측). 값은 프로세스 안에만 있고 2초 뒤 버린다
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Option<String>, Creds)>> = std::sync::Mutex::new(None);
+    {
+        let guard = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((at, key, c)) = guard.as_ref() {
+            if at.elapsed() < std::time::Duration::from_secs(2) && key.as_deref() == vmx {
+                return c.clone();
+            }
+        }
+    }
+    let c = read_now(vmx);
+    *CACHE.lock().unwrap_or_else(|p| p.into_inner()) = Some((std::time::Instant::now(), vmx.map(|s| s.to_string()), c.clone()));
+    c
+}
+
+fn read_now(vmx: Option<&str>) -> Creds {
     let vm_key: Option<String> = vmx.map(crate::store::vm_key);
     let file = std::env::var("XWARE_ENV_FILE").map(|p| dotenv(&p)).unwrap_or_default();
     let pick = |env: &str, key: &str, account: &str| -> (Option<String>, &'static str) {
