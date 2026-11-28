@@ -108,6 +108,13 @@ fn vm_detail(vm: String) -> Value {
 fn screen(vm: String) -> Value {
     let path = std::env::temp_dir().join(format!("xware-app-{}.jpg", std::process::id()));
     let mut r = call_tool("screenshot", &json!({ "vm": vm, "maxWidth": 900 }), Some(&path));
+    // 게스트 에이전트가 아직 없으면(첫 설치 전) 바깥에서 찍는다 — 로그인 화면인지 바탕 화면인지 사람이 볼 수 있어야 한다
+    if r.get("error").is_some() {
+        r = call_tool("vm_screenshot", &json!({ "vm": vm }), Some(&path));
+        if r.get("error").is_none() {
+            r["source"] = "host".into();
+        }
+    }
     if r.get("error").is_none() {
         if let Ok(bytes) = std::fs::read(&path) {
             r["data"] = b64(&bytes).into();
@@ -119,8 +126,9 @@ fn screen(vm: String) -> Value {
 
 /// 전체 점검. `fix` 면 자동으로 고칠 수 있는 것을 고친다 — MCP 도구 doctor 그대로다
 #[tauri::command(async)]
-fn doctor(fix: bool) -> Value {
-    call_tool("doctor", &json!({ "fix": fix }), None)
+fn doctor(fix: bool, desktop_showing: Option<bool>) -> Value {
+    // desktop_showing: 사람이 화면에서 Windows 바탕 화면을 보고 「키보드로 설치」를 눌렀을 때만 true
+    call_tool("doctor", &json!({ "fix": fix, "desktopShowing": desktop_showing.unwrap_or(false) }), None)
 }
 
 fn claude_cli() -> Option<PathBuf> {
@@ -176,7 +184,8 @@ fn act(action: String, vm: String) -> Value {
         "start" => call_tool("vm_start", &a, None),
         "suspend" => call_tool("vm_suspend", &a, None),
         "install" => call_tool("agent_install", &json!({ "vm": vm, "autostart": true }), None),
-        "login" => call_tool("vm_login", &a, None),
+        // 사람이 화면을 보고 누른 것이다 — 로그인 화면이라는 확인으로 넘긴다(열린 바탕화면이 보이면 도구가 그래도 거절한다)
+        "login" => call_tool("vm_login", &json!({ "vm": vm, "atSignInScreen": true }), None),
         "release" => call_tool("release", &a, None),
         "snapshot" => {
             let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -187,9 +196,9 @@ fn act(action: String, vm: String) -> Value {
 }
 
 #[tauri::command(async)]
-fn save_credentials(user: String, pass: String, encryption: String) -> Value {
+fn save_credentials(user: String, pass: String, pin: String, encryption: String) -> Value {
     let mut saved = Vec::new();
-    for (account, value) in [("guest-user", &user), ("guest-pass", &pass), ("encryption-pass", &encryption)] {
+    for (account, value) in [("guest-user", &user), ("guest-pass", &pass), ("guest-pin", &pin), ("encryption-pass", &encryption)] {
         if value.is_empty() {
             continue;
         }
@@ -199,7 +208,7 @@ fn save_credentials(user: String, pass: String, encryption: String) -> Value {
         saved.push(account);
     }
     let c = creds::read();
-    json!({ "saved": saved, "guest": c.guest_source, "encryption": c.encryption_source })
+    json!({ "saved": saved, "guest": c.guest_source, "pin": c.pin_source, "encryption": c.encryption_source })
 }
 
 fn b64(bytes: &[u8]) -> String {

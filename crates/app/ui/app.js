@@ -42,11 +42,11 @@ const CHECKS = {
   vm: { title: '가상 머신', ok: '사용할 가상 머신을 찾았습니다.', fail: '사용할 수 있는 Windows 가상 머신이 없습니다.',
     steps: ['VMware Fusion 메뉴에서 <b>File › New…</b>를 선택하고 <b>Get Windows from Microsoft</b>로 Windows 11을 설치합니다.', 'Windows 사용자 계정에 <b>비밀번호</b>를 설정합니다.', 'VMware Fusion 메뉴 <b>Virtual Machine › Install VMware Tools</b>를 실행하고 게스트를 다시 시작합니다.', '네트워크는 기본값(NAT, “Share with my Mac”)을 유지합니다.'] },
   credentials: { title: '자격 증명', ok: '키체인 또는 환경 설정에서 읽었습니다.', fail: '저장된 자격 증명이 없습니다.',
-    steps: ['[설정] 탭에서 Windows 사용자 이름·비밀번호와 VM 암호화 비밀번호를 저장합니다.'], go: 'settings', goLabel: '설정 열기' },
+    steps: ['[설정] 탭에서 Windows PIN(또는 사용자 이름·비밀번호)과 VM 암호화 비밀번호를 저장합니다.'], go: 'settings', goLabel: '설정 열기' },
   power: { title: 'VM 전원', ok: '실행 중입니다.', fail: '가상 머신이 꺼져 있거나 일시 중지되어 있습니다.' },
   tools: { title: 'VMware Tools', ok: '게스트에서 실행 중입니다.', warn: '“실행 중”으로 보고되지 않았지만 게스트 에이전트가 연결되어 있어 사용에는 문제가 없습니다.', fail: '게스트에서 VMware Tools가 응답하지 않습니다.',
     steps: ['Windows가 부팅 중이라면 1분 뒤 [다시 점검]을 누릅니다.', '그래도 안 되면 VMware Fusion 메뉴 <b>Virtual Machine › Install VMware Tools</b>를 실행하고 게스트를 다시 시작합니다.'] },
-  signin: { title: 'Windows 로그인', ok: '사용자가 로그인되어 있습니다.', fail: 'Windows가 잠금 또는 로그인 화면에 있습니다.' },
+  signin: { title: 'Windows 로그인', ok: '사용자가 로그인되어 있습니다.', fail: 'Windows가 잠금 또는 로그인 화면에 있습니다.', warn: '로그인 상태를 확인할 수 없습니다. [개요]의 화면에서 직접 확인하세요.' },
   agent: { title: '게스트 에이전트', ok: '연결되었습니다.', fail: '게스트 에이전트가 연결되어 있지 않습니다.' },
   capture: { title: '화면 캡처', warn: 'GPU 캡처를 사용할 수 없어 느린 방식으로 동작합니다.' },
   firewall: { title: 'macOS 방화벽', warn: '방화벽이 켜져 있습니다. 에이전트가 연결되지 않으면 xware-mcp의 수신 연결을 허용하세요.' },
@@ -55,7 +55,9 @@ const CHECKS = {
   snapshot: { title: '스냅샷', warn: '스냅샷이 없어 문제가 생겼을 때 되돌릴 수 없습니다.', action: 'snapshot', actionLabel: '스냅샷 만들기' },
 };
 const MAIN_STEPS = ['fusion', 'vm', 'credentials', 'power', 'tools', 'signin', 'agent'];
-const CRED_NAMES = { user: 'Windows 사용자 이름', pass: 'Windows 비밀번호', encryption: 'VM 암호화 비밀번호' };
+const CRED_NAMES = { user: 'Windows 사용자 이름', pass: 'Windows 비밀번호', pin_or_pass: 'Windows PIN 또는 비밀번호', encryption: 'VM 암호화 비밀번호' };
+// 빠진 항목 → 붉게 표시할 입력 칸
+const CRED_FIELDS = { user: ['user'], pass: ['pass'], pin_or_pass: ['pin', 'pass'], encryption: ['encryption'] };
 // 점검 결과의 missing 을 화면 문구로 — 무엇이 비었는지 정확히 말한다
 const missingCreds = (c) => ((c && c.missing) || []).map((k) => CRED_NAMES[k] || k);
 const failText = (c, meta) => {
@@ -189,12 +191,17 @@ function renderDoctor() {
     const body = el('div', {}, el('div', { class: 'check-title' }, meta.title || c.title), el('div', { class: 'check-found' }, text));
     const auto = c.fix && c.fix.by === 'doctor';
     const need = c.id === 'credentials' ? missingCreds(c) : [];
-    const steps = need.length ? [`[설정] 탭에서 <b>${need.join('</b>, <b>')}</b>을(를) 입력하고 [키체인에 저장]을 누릅니다.`] : meta.steps;
+    // 키보드 방식: 저장된 Windows 계정을 VMware가 쓸 수 없어(예: PIN으로 로그인하는 Microsoft 계정) 화면 상태를 사람이 확인해 준다
+    const keyboard = c.id === 'agent' && c.status === 'fail' && c.keyboard;
+    const steps = need.length ? [`[설정] 탭에서 <b>${need.join('</b>, <b>')}</b>을(를) 입력하고 [키체인에 저장]을 누릅니다.`]
+      : keyboard ? ['[개요]의 화면에서 가상 머신 상태를 확인합니다.', 'Windows <b>로그인 화면</b>이 보이면 [PIN으로 로그인]을 누릅니다.', 'Windows <b>바탕 화면</b>이 보이면 [키보드로 설치]를 누릅니다. 실행 창(Win+R)에 명령 한 줄을 자동으로 입력해 게스트 에이전트를 설치합니다. 약 30초 걸리며, 그동안 가상 머신의 키보드를 사용하지 마세요.', '입력이 한글로 들어가면 실패합니다. Windows 입력기를 영문(A)으로 바꾼 뒤 다시 시도하세요.']
+      : meta.steps;
     if (c.status === 'fail' && !auto && steps) body.append(el('ol', {}, steps.map((s) => el('li', { html: s }))));
     if (c.status === 'fail' && auto) body.append(el('div', { class: 'check-found', style: 'margin-top:6px' }, '[자동 해결]로 바로 해결할 수 있습니다.'));
     if (c.status !== 'skipped' && c.status !== 'ok' && c.found) body.append(el('details', {}, el('summary', {}, '세부 정보'), el('div', { class: 'mono', style: 'margin-top:6px' }, c.found, c.fix && !meta.steps ? ' ' + (c.fix.steps || []).join(' ') : '')));
     let side = el('span');
-    if (c.status === 'fail' && auto) side = el('button', { class: 'btn primary small', onclick: (e) => runFix(e.currentTarget) }, '자동 해결');
+    if (keyboard) side = el('div', { class: 'row-gap' }, el('button', { class: 'btn small', onclick: (e) => vmAction('login', e.currentTarget) }, 'PIN으로 로그인'), el('button', { class: 'btn primary small', onclick: (e) => runFix(e.currentTarget, true) }, '키보드로 설치'));
+    else if (c.status === 'fail' && auto) side = el('button', { class: 'btn primary small', onclick: (e) => runFix(e.currentTarget) }, '자동 해결');
     else if ((c.status === 'fail' || c.status === 'warn') && meta.go) side = el('button', { class: 'btn small', onclick: () => go(meta.go) }, meta.goLabel);
     else if ((c.status === 'fail' || c.status === 'warn') && meta.action) side = el('button', { class: 'btn small', onclick: (e) => vmAction(meta.action, e.currentTarget) }, meta.actionLabel);
     return el('div', { class: `check ${c.status}` }, el('div', { class: 'ico', html: ICON[c.status] || ICON.skipped }), body, side);
@@ -202,11 +209,11 @@ function renderDoctor() {
   $('doctorFix').disabled = !(d.checks || []).some((c) => c.status === 'fail' && c.fix && c.fix.by === 'doctor');
 }
 
-async function runFix(button) {
+async function runFix(button, desktopShowing) {
   state.fixing = true;
   renderHero();
   await busy(button, async () => {
-    const r = await invoke('doctor', { fix: true });
+    const r = await invoke('doctor', { fix: true, desktopShowing: !!desktopShowing });
     state.fixing = false;
     state.doc = r;
     const done = (r.fixed || []).filter((f) => f.ok).length;
@@ -275,10 +282,13 @@ function renderSettings() {
   // 진단과 같은 기준으로 말한다 — 계정만 보고 「저장됨」이라 하면 암호화 비밀번호가 빠진 것을 가린다
   const dc = checkOf('credentials');
   const need = dc && dc.status === 'fail' ? missingCreds(dc) : [];
-  const ok = !need.length && c.guest && c.guest !== 'none';
+  const from = c.guest && c.guest !== 'none' ? c.guest : c.pin && c.pin !== 'none' ? c.pin : null;
+  const ok = !need.length && !!from;
   $('credChip').className = `chip ${ok ? 'ok' : 'bad'}`;
-  $('credChip').textContent = ok ? `저장됨 · ${src[c.guest] || ''}` : need.length ? `필요: ${need.join(', ')}` : '저장되지 않음';
-  for (const k of ['user', 'pass', 'encryption']) $('creds').elements[k].classList.toggle('need', !!(dc && dc.status === 'fail' && (dc.missing || []).includes(k)));
+  $('credChip').textContent = ok ? `저장됨 · ${src[from] || ''}${dc && dc.guestAccess === 'keyboard' ? ' · 키보드 방식' : ''}` : need.length ? `필요: ${need.join(', ')}` : '저장되지 않음';
+  $('credChip').title = dc && dc.guestAccess === 'keyboard' ? 'VMware가 사용할 수 있는 Windows 사용자 이름·비밀번호가 없어, 로그인과 에이전트 설치를 키보드 입력으로 수행합니다.' : '';
+  const needFields = dc && dc.status === 'fail' ? (dc.missing || []).flatMap((k) => CRED_FIELDS[k] || []) : [];
+  for (const k of ['user', 'pass', 'pin', 'encryption']) $('creds').elements[k].classList.toggle('need', needFields.includes(k));
   const f = (p.status || {}).fusion || {};
   const hub = (p.status || {}).hub;
   const rows = [
@@ -328,7 +338,7 @@ async function refresh() {
   if (refreshing || state.fixing) return;
   refreshing = true;
   try {
-    const [pre, doc] = await Promise.all([invoke('preflight'), invoke('doctor', { fix: false })]);
+    const [pre, doc] = await Promise.all([invoke('preflight'), invoke('doctor', { fix: false, desktopShowing: false })]);
     state.pre = pre;
     state.doc = doc;
     renderHero(); renderStepper(); renderDoctor(); renderConnect(); renderSettings(); renderOverviewVm(); renderVms();
@@ -360,7 +370,7 @@ document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('clic
 $('creds').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = new FormData(e.target);
-  const r = await busy(e.target.querySelector('button'), () => invoke('save_credentials', { user: f.get('user'), pass: f.get('pass'), encryption: f.get('encryption') }));
+  const r = await busy(e.target.querySelector('button'), () => invoke('save_credentials', { user: f.get('user'), pass: f.get('pass'), pin: f.get('pin'), encryption: f.get('encryption') }));
   const err = errorOf(r);
   toast(err || (r.saved.length ? '키체인에 저장했습니다.' : '변경 사항이 없습니다.'), !!err);
   e.target.reset();

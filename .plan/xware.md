@@ -328,6 +328,20 @@ UAC 창(`vmcli` 로 Yes) → 설치 → 크롬이 떠서 「Sign in to Chrome」
 ### 스냅샷
 - 암호화된 VM 에서 `vmrun snapshot` 은 인증 오류 → 만들기·지우기·되돌리기를 `vmcli Snapshot` 으로(이름 → uid). 측정: 만들기 21.7초, 지우기 0.12초, 없는 이름은 `snapshot_not_found`. **되돌리기는 돌려 보지 않았다.**
 
+## 2026-11-28 — 새 Mac 사용 중 나온 것들
+
+| 항목 | 한 것 | 측정 |
+|---|---|---|
+| 자격 증명 표시 불일치 | 설정은 계정만 보고 「저장됨」, 진단은 암호화 비밀번호까지 요구했다. doctor 가 `missing` 을 돌려주고 화면이 그 이름을 그대로 보인다 | 계정만 있는 상태에서 `missing: ["encryption"]` 확인 |
+| 메뉴 막대 아이콘 | 닫기 = 창만 숨김(Dock 아이콘도 내림). 메뉴: 상태 줄, 열기, 진단·가상 머신·MCP 연결·설정, 종료 | 닫은 뒤 프로세스 유지, 다시 열기, 메뉴 펼침, 「진단…」으로 창 복귀를 화면으로 확인 |
+| Windows PIN | 자격 증명에 `guest-pin`(`XWARE_VM_PIN`·`VM_PIN`). 로그인 화면에서 PIN 을 먼저 친다. PIN 은 Enter 를 4초 미뤘다가 들어간 것이 안 보일 때만 친다 | **미측정** — 시험 게스트는 비밀번호 로컬 계정이다 |
+| 로그인 화면의 증거 | vmrun 의 LogonUI · 에이전트가 본 잠금 화면 · 부르는 쪽의 `atSignInScreen` · doctor 가 직접 콜드 부팅. 증거가 없으면 `sign_in_unconfirmed` 로 거절 | 계정 없음+에이전트 없음에서 거절 확인 |
+| 거절당한 계정 | `guest_auth_failed` 를 지문(SHA-256, VM 별 salt)으로 적고 값이 바뀔 때까지 vmrun 게스트 작업을 건너뛴다 — 20초 점검이 로그인 실패를 쌓지 않게 | 코드만. 실제 거절은 재지 못했다(시험 게스트는 받아 준다) |
+| 키보드 설치 | 계정이 없거나 거절당하면 Win+R 에 `cmd /c "cd /d %TEMP% && curl -sO http://<맥>:<포트>/<일회용 열쇠>/xw.cmd && xw.cmd"` 를 치고, 게스트가 토큰·설정·에이전트를 내려받는다. 게스트 IP 만 받는다 | 시험 게스트에서 3회 성공. 22초(타이핑 102키 17초), 파일 다섯 번 요청 후 에이전트 재연결. 확인 없이는 치지 않음, `desktopShowing` 으로 doctor fix 가 준비 완료까지 감 |
+| 창 없이 도는 VM 에 창 붙이기 | 안 됐다. Dock 메뉴의 VM 이름을 눌러도, `open -a "VMware Fusion" <vmx>` 로도 Fusion 에 창이 생기지 않았다 | 이 Mac 에서 확인. 까닭은 모른다 |
+
+시험 이음새: `XWARE_TEST_FORCE_KEYBOARD_INSTALL`(계정이 있어도 키보드로 설치), `XWARE_TEST_NO_GUEST_ACCOUNT`(계정이 없는 구성을 키체인을 건드리지 않고 본다).
+
 ## 아직 안 된 것
 
 | 항목 | 상태 |

@@ -2,7 +2,10 @@
 //!
 //! 읽는 순서(앞이 이긴다): 환경 변수 `XWARE_VM_USER`·`XWARE_VM_PASS`·`XWARE_VM_ENCRYPTION_PASS`
 //! → `XWARE_ENV_FILE` 이 가리키는 dotenv 의 `VM_USER`·`VM_PASS`·`VM_ENCRYPTION_PASS`
-//! → macOS 키체인(서비스 `xware`, 계정 `guest-user`·`guest-pass`·`encryption-pass`).
+//! → macOS 키체인(서비스 `xware`, 계정 `guest-user`·`guest-pass`·`guest-pin`·`encryption-pass`).
+//!
+//! Windows PIN(`XWARE_VM_PIN` · `VM_PIN` · `guest-pin`)은 로그인 화면에서 **치는 데만** 쓴다. vmrun 은 PIN 을 받지 않는다 —
+//! Microsoft 계정처럼 PIN 으로만 들어가는 게스트는 비밀번호 없이 PIN 만 두어도 된다.
 //!
 //! ⚠️ vmrun 은 비밀번호를 **명령줄 인자**로만 받는다 — 호출이 도는 동안 같은 컴퓨터의 `ps` 에 보인다.
 //! ⚠️ 지금은 VM 을 가리지 않고 한 벌이다. VM 이 여럿이 되면 계정 이름에 VM 열쇠를 붙여 가른다(아직 안 했다).
@@ -13,10 +16,35 @@ use std::process::Command;
 pub struct Creds {
     pub guest_user: Option<String>,
     pub guest_pass: Option<String>,
+    /// 로그인 화면에서 비밀번호 대신 치는 Windows PIN
+    pub guest_pin: Option<String>,
     pub encryption_pass: Option<String>,
     /// 값이 아니라 출처 이름만: env · env_file · keychain · none
     pub guest_source: &'static str,
     pub encryption_source: &'static str,
+    pub pin_source: &'static str,
+}
+
+impl Creds {
+    /// vmrun 의 게스트 작업에 넘길 계정이 있는가(사용자 이름과 비밀번호 둘 다)
+    pub fn has_account(&self) -> bool {
+        self.guest_user.is_some() && self.guest_pass.is_some()
+    }
+    /// 로그인 화면에서 칠 것: PIN 이 있으면 PIN(Windows 는 PIN 칸을 먼저 보인다), 없으면 비밀번호
+    pub fn sign_in_secret(&self) -> Option<(&str, bool)> {
+        self.guest_pin.as_deref().map(|p| (p, true)).or(self.guest_pass.as_deref().map(|p| (p, false)))
+    }
+    /// 계정 값의 지문 — 「이 값은 거절당했다」를 값 없이 적어 두는 데 쓴다. salt 는 VM 마다 다른 비밀(에이전트 토큰 자리의 것과 무관한 임의 값)
+    pub fn account_fingerprint(&self, salt: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(salt.as_bytes());
+        h.update([0]);
+        h.update(self.guest_user.as_deref().unwrap_or("").as_bytes());
+        h.update([0]);
+        h.update(self.guest_pass.as_deref().unwrap_or("").as_bytes());
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 fn dotenv(path: &str) -> HashMap<String, String> {
@@ -65,14 +93,16 @@ pub fn read() -> Creds {
     let (guest_user, _) = pick("XWARE_VM_USER", "VM_USER", "guest-user");
     let (guest_pass, pass_source) = pick("XWARE_VM_PASS", "VM_PASS", "guest-pass");
     let (encryption_pass, encryption_source) = pick("XWARE_VM_ENCRYPTION_PASS", "VM_ENCRYPTION_PASS", "encryption-pass");
+    let (guest_pin, pin_source) = pick("XWARE_VM_PIN", "VM_PIN", "guest-pin");
     let guest_source = if guest_user.is_some() && guest_pass.is_some() { pass_source } else { "none" };
-    Creds { guest_user, guest_pass, encryption_pass, guest_source, encryption_source }
+    Creds { guest_user, guest_pass, guest_pin, encryption_pass, guest_source, encryption_source, pin_source }
 }
 
 /// 오류 글에 비밀이 실려 나가지 않게 지운다
 pub fn scrub(text: &str, c: &Creds) -> String {
     let mut out = text.to_string();
-    for s in [&c.guest_pass, &c.encryption_pass].into_iter().flatten() {
+    // PIN 은 짧은 숫자라 지우면 다른 숫자(걸린 시간 등)가 함께 깨진다 — 6자 이상일 때만 지운다. vmrun 에는 PIN 을 넘기지 않는다
+    for s in [&c.guest_pass, &c.encryption_pass].into_iter().flatten().chain(c.guest_pin.iter().filter(|p| p.len() >= 6)) {
         if s.len() >= 3 {
             out = out.replace(s.as_str(), "<redacted>");
         }
@@ -80,10 +110,10 @@ pub fn scrub(text: &str, c: &Creds) -> String {
     out
 }
 
-/// 키체인에 적는다(상태 앱의 「저장」). `account` 는 `guest-user`·`guest-pass`·`encryption-pass` 중 하나.
+/// 키체인에 적는다(상태 앱의 「저장」). `account` 는 `guest-user`·`guest-pass`·`guest-pin`·`encryption-pass` 중 하나.
 /// ⚠️ `security` 가 값을 명령줄 인자로 받는다 — 도는 짧은 동안 같은 컴퓨터의 `ps` 에 보인다
 pub fn save(account: &str, value: &str) -> Result<(), String> {
-    if !matches!(account, "guest-user" | "guest-pass" | "encryption-pass") {
+    if !matches!(account, "guest-user" | "guest-pass" | "guest-pin" | "encryption-pass") {
         return Err(format!("unknown credential {account:?}"));
     }
     let out = Command::new("/usr/bin/security").args(["add-generic-password", "-U", "-s", "xware", "-a", account, "-w", value]).output().map_err(|e| e.to_string())?;

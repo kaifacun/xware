@@ -76,6 +76,8 @@ X Ware ships as **`X Ware.app`** for Apple silicon Macs: the status app, the MCP
 2. The app's **진단** (doctor) page lists what is missing and fixes what it can. **MCP 연결** registers the server with Claude Code in one click, and **설정** stores the VM credentials in the keychain.
 3. The app checks for updates by itself (20 s after start, then every 6 hours) and installs one when you click. Updates are accepted only if the feed is signed with the release key built into the app, the download matches the signed hash, and the new bundle's code signature verifies.
 
+Closing the window does not quit X Ware: it stays in the menu bar, where its icon shows the current state and opens the window, any page, or quits.
+
 If the build was not notarized, macOS blocks the first launch of a downloaded copy: right-click the app and choose Open, once.
 
 ## Build from source
@@ -102,6 +104,8 @@ The release layout is the one Side X uses: a public storage bucket holding `feed
    ```
    It tells you exactly what a person has to do (install Fusion, create a Windows VM, store credentials) and does the rest.
 3. **Credentials** go in the macOS keychain (service `xware`) through the app, or with the commands the doctor prints. Environment variables and a dotenv file also work (see [`.env.example`](.env.example)). They are never returned by a tool or written to a log.
+   - A Windows **user name and password** let X Ware work through VMware (`vmrun`): it can see whether Windows is at the sign-in screen and install the guest agent by itself.
+   - A Windows **PIN** alone is enough for an account that signs in with a PIN (typically a Microsoft account, whose password VMware does not accept). X Ware then works through the keyboard: it types the PIN at the sign-in screen and installs the agent by typing one command into the Run dialog. Because it cannot see the screen state by itself in this mode, the caller confirms it first (`vm_screenshot`, then `atSignInScreen` / `desktopShowing`; in the app, the **PIN으로 로그인** and **키보드로 설치** buttons).
 4. Ask for what you want done in the VM.
 
 You can also call any tool by hand, without an agent:
@@ -117,7 +121,9 @@ XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
 - The guest agent opens no port. It connects out to the hub and both sides prove they hold a per-VM token (HMAC challenge–response) before anything else is exchanged; the token itself is never sent.
 - The hub accepts agent connections only from VMware's virtual networks, and sessions only through a `0600` Unix socket.
 - Irreversible host actions (`vm_stop`, `snapshot_revert`, `snapshot_delete`) are written to a journal before they are sent and are never retried automatically.
-- Passwords never pass through the model: `vm_login` reads the guest password from the credential store on the Mac and refuses to type unless the guest is at the sign-in screen.
+- Passwords and PINs never pass through the model: `vm_login` reads the guest PIN or password from the credential store on the Mac and types only on evidence that the sign-in screen is showing (VMware reports it, the connected agent sees the lock screen, or the caller confirms after looking).
+- A Windows user name and password that VMware rejects are not tried again until they change, so a status check that runs every 20 s cannot lock the account.
+- A keyboard install serves the agent and its token once, from a random one-time address, to the guest's IP only. The token crosses the VM's virtual network unencrypted on that path, which is weaker than a `vmrun` copy: another guest on the same virtual network could read it.
 - X Ware gives an agent the same reach a person at that keyboard has. Use a VM you can afford to lose, and take a snapshot first.
 
 ## Known limits
@@ -125,6 +131,7 @@ XWARE_SESSION=me xware-mcp call click '{"x":400,"y":300}'
 - The agent builds for x86-64 and for ARM64 Windows (`aarch64-pc-windows-gnullvm`, needs the llvm-mingw toolchain). On an ARM64 guest the native build captures a full frame in 6-18 ms and types at 17-31 ms per character; the x86-64 build also runs there under emulation, about three times slower.
 - The agent runs as a normal user. While a window running as administrator is in front, Windows silently drops the agent's mouse and keyboard input; the tools detect this and return `input_blocked`. Such windows can still be seen (screenshot, OCR) and driven by keyboard from outside with `vm_key`, but not by mouse.
 - `vm_key` / `vm_type` / `vm_login` send US-layout key codes. There is no mouse on that path.
+- Signing in with a PIN has not been measured (the test guest uses a local account with a password). The keyboard install was measured on that guest: about 22 s, of which 17 s is typing the command. It fails if a non-English input method is active in the guest, because the typed letters come out wrong; the tool then reports that the guest never fetched the files.
 - Recording uses a hardware H.264 encoder only if the guest has one; a VMware guest we measured had none, so encoding was software and dropped frames at 8 fps under emulation.
 - Measured at 100%, 125%, 150% and 200% display scale, on one monitor. Not measured: several monitors, two Fusion VMs at once, macOS firewall on.
 - `vmrun` takes passwords as command-line arguments and `vm_login` sends the password as individual key codes through `vmcli` arguments, so they are visible in `ps` on the Mac while a call runs.

@@ -143,6 +143,38 @@ pub struct Call {
     pub elapsed_ms: u64,
 }
 
+//#region 거절당한 게스트 계정 — 같은 값으로 다시 묻지 않는다
+// ★ 상태 앱은 20초마다 점검한다. 거절당한 계정으로 그때마다 vmrun 을 부르면 Windows 에 로그인 실패가 쌓여
+//   계정이 잠길 수 있다. 거절을 (값이 아니라 지문으로) 적어 두고, 값이 바뀔 때까지 게스트 작업을 건너뛴다
+fn rejected_marker(vmx: &str) -> std::path::PathBuf {
+    crate::store::vm_dir(vmx).join("guest-account-rejected")
+}
+fn rejection_salt(vmx: &str) -> String {
+    let path = crate::store::vm_dir(vmx).join("guest-account-salt");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        if !s.trim().is_empty() {
+            return s.trim().to_string();
+        }
+    }
+    let salt = xware_proto::auth::nonce();
+    let _ = crate::store::write_private(&path, &salt);
+    salt
+}
+/// 지금 설정된 계정이 이 VM 에서 이미 거절당했는가
+pub fn account_rejected(vmx: &str) -> bool {
+    let c = creds::read();
+    c.has_account() && std::fs::read_to_string(rejected_marker(vmx)).map(|m| m.trim() == c.account_fingerprint(&rejection_salt(vmx))).unwrap_or(false)
+}
+/// vmrun 으로 게스트 안의 일을 할 수 있는가: 계정이 있고, 거절당한 적이 없다
+pub fn guest_access(vmx: &str) -> bool {
+    // 시험 이음새: 게스트 계정이 없는(PIN 만 있는) 구성을 키체인을 건드리지 않고 본다
+    if std::env::var("XWARE_TEST_NO_GUEST_ACCOUNT").is_ok() {
+        return false;
+    }
+    creds::read().has_account() && !account_rejected(vmx)
+}
+//#endregion
+
 /// `guest` 면 게스트 계정을 함께 넘긴다(게스트 안의 일). vmx 는 args 안에 있다
 pub fn vmrun(args: &[&str], guest: bool, timeout: Duration) -> Res<Call> {
     let c = creds::read();
@@ -158,9 +190,13 @@ pub fn vmrun(args: &[&str], guest: bool, timeout: Duration) -> Res<Call> {
         }
         None => {}
     }
+    let guest_vmx = if guest { args.iter().find(|a| a.ends_with(".vmx")).copied() } else { None };
     if guest {
         match (&c.guest_user, &c.guest_pass) {
             (Some(u), Some(p)) => {
+                if guest_vmx.map(account_rejected).unwrap_or(false) {
+                    return Err(Fail::new("guest_auth_failed", "VMware rejected this Windows user name and password earlier, so they were not tried again (repeated failures can lock the account). Guest operations through vmrun stay off until the stored credentials change. A Microsoft account that signs in with a PIN usually cannot be used here: store the Windows PIN instead and X Ware works through the keyboard."));
+                }
                 cmd.args(["-gu", u, "-gp", p]);
             }
             _ => return Err(Fail::new("guest_credentials_missing", "No guest user name and password are configured. Set them in the X Ware app, or as XWARE_VM_USER and XWARE_VM_PASS.")),
@@ -191,6 +227,11 @@ pub fn vmrun(args: &[&str], guest: bool, timeout: Duration) -> Res<Call> {
     // vmrun 은 실패를 stdout 의 "Error: …" 로 말한다
     if !status.success() || text.lines().any(|l| l.starts_with("Error:")) {
         let message = text.trim_start_matches("Error:").trim().to_string();
+        if classify(&text) == "guest_auth_failed" {
+            if let Some(vmx) = guest_vmx {
+                let _ = crate::store::write_private(&rejected_marker(vmx), &c.account_fingerprint(&rejection_salt(vmx)));
+            }
+        }
         return Err(Fail::new(classify(&text), if message.is_empty() { format!("vmrun exited with {status}") } else { message }));
     }
     Ok(Call { stdout: creds::scrub(&out, &c), elapsed_ms: started.elapsed().as_millis() as u64 })
