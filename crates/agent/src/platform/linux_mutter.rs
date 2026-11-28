@@ -168,8 +168,15 @@ impl MutterDesktop {
         self.conn.call_method(Some(RD), rd.as_str(), Some(RD_SESSION), "Start", &()).map_err(derr)?;
         let eyes = rx.recv_timeout(Duration::from_secs(3)).ok().and_then(|node| {
             // 스트림의 크기를 묻는다. 못 알아내면 커널이 적어 둔 화면 크기를 쓴다
-            let asked: Option<(i32, i32)> = self.conn.call_method(Some(SC), stream.as_str(), Some(PROPS), "Get", &("org.gnome.Mutter.ScreenCast.Stream", "Parameters")).ok().and_then(|m| m.body().deserialize::<OwnedValue>().ok()).and_then(|v| HashMap::<String, OwnedValue>::try_from(v).ok()).and_then(|mut p| p.remove("size")).and_then(|v| <(i32, i32)>::try_from(v).ok());
-            let (w, h) = asked.filter(|(w, h)| *w > 0 && *h > 0).unwrap_or(*self.size.lock().unwrap_or_else(|p| p.into_inner()));
+            let asked: Option<(i32, i32)> = self.conn.call_method(Some(SC), stream.as_str(), Some(PROPS), "Get", &("org.gnome.Mutter.ScreenCast.Stream", "Parameters")).ok().and_then(|m| m.body().deserialize::<OwnedValue>().ok()).and_then(|v| HashMap::<String, OwnedValue>::try_from(v).ok()).and_then(|mut p| p.remove("size")).and_then(|v| match &*v {
+                // (ii) 구조체. 실측: 튜플로 바로 바꾸는 길은 늘 실패해, 부팅 때의 크기(fb0)로 굳어 해상도를 바꾸면 그림이 어긋났다
+                ZValue::Structure(st) => match (st.fields().first(), st.fields().get(1)) {
+                    (Some(ZValue::I32(w)), Some(ZValue::I32(h))) => Some((*w, *h)),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let (w, h) = asked.or_else(|| display_size(&self.conn)).filter(|(w, h)| *w > 0 && *h > 0).unwrap_or(*self.size.lock().unwrap_or_else(|p| p.into_inner()));
             let eyes = Eyes::start(node, w, h)?;
             *self.size.lock().unwrap_or_else(|p| p.into_inner()) = (w, h);
             Some(Arc::new(eyes))
@@ -286,6 +293,19 @@ impl MutterDesktop {
 }
 
 /// 화면 크기. Mutter 에게 묻는 길(DisplayConfig)은 서명이 길어, 커널이 적어 둔 것을 읽는다. 모르면 (0, 0)
+/// 지금 켜져 있는 화면 모드의 크기를 Mutter 에게 묻는다. 커널이 적어 둔 값(fb0·drm modes)은 부팅 때의 것이라
+/// 해상도를 바꾼 뒤에는 맞지 않는다(실측: 1600x900 으로 바꿔도 1280x800 을 냈다)
+fn display_size(conn: &Connection) -> Option<(i32, i32)> {
+    type Props = HashMap<String, OwnedValue>;
+    type Mode = (String, i32, i32, f64, f64, Vec<f64>, Props);
+    type Monitor = ((String, String, String, String), Vec<Mode>, Props);
+    type Logical = (i32, i32, f64, u32, bool, Vec<(String, String, String, String)>, Props);
+    const DC: &str = "org.gnome.Mutter.DisplayConfig";
+    let reply = conn.call_method(Some(DC), "/org/gnome/Mutter/DisplayConfig", Some(DC), "GetCurrentState", &()).ok()?;
+    let (_serial, monitors, _logical, _props): (u32, Vec<Monitor>, Vec<Logical>, Props) = reply.body().deserialize().ok()?;
+    monitors.iter().find_map(|(_, modes, _)| modes.iter().find(|m| m.6.get("is-current").map(|v| matches!(&**v, ZValue::Bool(true))).unwrap_or(false)).map(|m| (m.1, m.2)))
+}
+
 fn screen_size() -> (i32, i32) {
     if let Ok(text) = std::fs::read_to_string("/sys/class/graphics/fb0/virtual_size") {
         let mut it = text.trim().split(',').filter_map(|p| p.trim().parse::<i32>().ok());
