@@ -45,8 +45,8 @@ const CHECKS = {
     steps: ['[설정] 탭에서 Windows PIN(또는 사용자 이름·비밀번호)과 VM 암호화 비밀번호를 저장합니다.'], go: 'settings', goLabel: '설정 열기' },
   power: { title: 'VM 전원', ok: '실행 중입니다.', fail: '가상 머신이 꺼져 있거나 일시 중지되어 있습니다.' },
   tools: { title: 'VMware Tools', ok: '게스트에서 실행 중입니다.', warn: '“실행 중”으로 보고되지 않았지만 게스트 에이전트가 연결되어 있어 사용에는 문제가 없습니다.', fail: '게스트에서 VMware Tools가 응답하지 않습니다.',
-    steps: ['Windows가 부팅 중이라면 1분 뒤 [다시 점검]을 누릅니다.', '그래도 안 되면 VMware Fusion 메뉴 <b>Virtual Machine › Install VMware Tools</b>를 실행하고 게스트를 다시 시작합니다.'] },
-  signin: { title: 'Windows 로그인', ok: '사용자가 로그인되어 있습니다.', fail: 'Windows가 잠금 또는 로그인 화면에 있습니다.', warn: '로그인 상태를 확인할 수 없습니다. [개요]의 화면에서 직접 확인하세요.' },
+    steps: ['게스트가 부팅 중이라면 1분 뒤 [다시 점검]을 누릅니다.', '그래도 안 되면 VMware Fusion 메뉴 <b>Virtual Machine › Install VMware Tools</b>를 실행하고 게스트를 다시 시작합니다.'] },
+  signin: { title: '게스트 로그인', ok: '사용자가 로그인되어 있습니다.', fail: '게스트가 잠금 또는 로그인 화면에 있습니다.', warn: '로그인 상태를 확인할 수 없습니다. [개요]의 화면에서 직접 확인하세요.' },
   agent: { title: '게스트 에이전트', ok: '연결되었습니다.', fail: '게스트 에이전트가 연결되어 있지 않습니다.' },
   capture: { title: '화면 캡처', warn: 'GPU 캡처를 사용할 수 없어 느린 방식으로 동작합니다.' },
   firewall: { title: 'macOS 방화벽', warn: '방화벽이 켜져 있습니다. 에이전트가 연결되지 않으면 xware-mcp의 수신 연결을 허용하세요.' },
@@ -72,6 +72,9 @@ const presentVms = () => ((state.pre && state.pre.status && state.pre.status.vms
 const currentVm = () => { const vms = presentVms(); return vms.find((v) => v.vmx === (state.view || viewVmx())) || vms[0] || null; };
 const vmArg = () => (currentVm() || {}).vmx || null;
 const isWindows = (v) => !v || !v.guestOS || String(v.guestOS).toLowerCase().includes('windows');
+const isLinux = (v) => !!v && /ubuntu|linux|debian|fedora|centos|rhel|suse|rocky|alma/.test(String(v.guestOS || '').toLowerCase());
+/** 게스트 에이전트가 있는 운영 체제인가 */
+const hasAgent = (v) => isWindows(v) || isLinux(v);
 const unsupported = (d) => !!(d && (d.checks || []).some((c) => c.unsupportedOs));
 /** VM 한 대의 상태 점: ok(준비됨) · bad(조치 필요) · ''(꺼짐·미지원) · busy(확인 중) */
 const vmDot = (v) => { const d = state.docs[v.vmx]; return !d ? 'busy' : d.ready ? 'ok' : unsupported(d) || errorOf(d) ? '' : 'bad'; };
@@ -131,7 +134,7 @@ function renderHero() {
   if (unsupported(d)) {
     badge.hidden = true;
     hero.className = 'hero info';
-    hero.replaceChildren(el('div', { class: 'hero-icon', html: ICON.skipped }), el('div', {}, el('div', { class: 'hero-title' }, '이 게스트 운영 체제는 아직 게스트 에이전트를 지원하지 않습니다'), el('div', { class: 'hero-sub' }, '지금은 Windows 게스트만 지원합니다. 이 가상 머신에서는 전원 제어, 스냅샷, 화면 보기, 호스트 키 입력을 사용할 수 있습니다.')));
+    hero.replaceChildren(el('div', { class: 'hero-icon', html: ICON.skipped }), el('div', {}, el('div', { class: 'hero-title' }, '이 게스트 운영 체제는 아직 게스트 에이전트를 지원하지 않습니다'), el('div', { class: 'hero-sub' }, '게스트 에이전트는 Windows와 Linux 게스트만 지원합니다. 이 가상 머신에서는 전원 제어, 스냅샷, 화면 보기, 호스트 키 입력을 사용할 수 있습니다.')));
     return;
   }
   badge.hidden = !fails.length;
@@ -194,8 +197,8 @@ function vmChips(v, d) {
   const connected = isConnected(v);
   return [
     el('span', { class: `chip ${power === 'running' ? 'ok' : 'warn'}` }, { running: '실행 중', suspended: '일시 중지됨', off: '꺼짐' }[power] || power),
-    isWindows(v) ? el('span', { class: `chip ${connected ? 'ok' : 'bad'}` }, connected ? '에이전트 연결됨' : v.agentTokenPresent ? '에이전트 연결 안 됨' : '에이전트 미설치')
-      : el('span', { class: 'chip' }, '에이전트 미지원 (Windows만 지원)'),
+    hasAgent(v) ? el('span', { class: `chip ${connected ? 'ok' : 'bad'}` }, connected ? '에이전트 연결됨' : v.agentTokenPresent ? '에이전트 연결 안 됨' : '에이전트 미설치')
+      : el('span', { class: 'chip' }, '에이전트 미지원 (Windows·Linux만 지원)'),
   ];
 }
 const isConnected = (v) => (((state.pre.status || {}).hub || {}).agents || []).some((a) => a.vm === v.vmKey);
@@ -236,13 +239,15 @@ setInterval(tickLive, 1500);
 const view = { busy: false, meta: null, frames: 0, since: 0, down: null, lastMove: 0, wheel: 0, wheelTimer: null, warned: 0 };
 const viewOn = () => !!document.querySelector('#page-screen.active');
 const controlOn = () => $('viewControl').checked;
-const agentView = () => view.meta && view.meta.source === 'agent';
+const agentView = () => !!(view.meta && view.meta.agent);
 function viewNote() {
   const v = currentVm();
   const m = view.meta;
   $('viewControlText').textContent = controlOn() ? '제어 중' : '보기 전용';
   $('viewer').classList.toggle('control', controlOn());
-  $('viewHint').textContent = !v ? '' : !m ? '' : m.source === 'host'
+  $('viewHint').textContent = !v ? '' : !m ? '' : m.source === 'host' && m.agent
+    ? `화면은 호스트에서 캡처합니다(Linux 게스트). ${controlOn() ? '마우스와 키보드는 게스트 에이전트로 전달됩니다. ⌘ 키는 Ctrl로 전달됩니다.' : '제어를 켜면 마우스와 키보드로 직접 조작할 수 있습니다.'}`
+    : m.source === 'host'
     ? '게스트 에이전트가 볼 수 없는 화면(로그인·잠금·UAC)이거나 에이전트가 연결되지 않았습니다. 호스트에서 캡처한 화면이며, 이 상태에서는 키보드 입력만 보낼 수 있습니다.'
     : controlOn() ? '화면을 클릭하면 키보드 입력도 가상 머신으로 전달됩니다. ⌘ 키는 Ctrl로 전달됩니다. 제어 중에는 AI 세션의 조작이 잠시 대기합니다.' : '제어를 켜면 마우스와 키보드로 직접 조작할 수 있습니다.';
 }
@@ -259,14 +264,14 @@ async function viewTick() {
       view.meta = r;
       view.frames += 1;
       const now = performance.now();
-      if (now - view.since > 1000) { $('viewStat').textContent = `${r.source === 'agent' ? '게스트 에이전트' : '호스트 캡처'} · ${Math.round(view.frames * 1000 / (now - view.since))} fps`; view.frames = 0; view.since = now; }
+      if (now - view.since > 1000) { $('viewStat').textContent = `${r.source === 'agent' ? '게스트 에이전트' : '호스트 캡처'} · ${(view.frames * 1000 / (now - view.since)).toFixed(view.frames < 5 ? 1 : 0)} fps`; view.frames = 0; view.since = now; }
     } else { $('viewImg').hidden = true; $('viewEmpty').hidden = false; $('viewEmpty').textContent = (r && r.message) || '화면을 가져오지 못했습니다.'; view.meta = null; $('viewStat').textContent = ''; }
     viewNote();
   } catch (e) { /* 다음 주기에 다시 시도 */ }
   view.busy = false;
 }
 // 에이전트 화면은 끝나는 대로 다음 장을, 호스트 캡처는 느리므로(약 0.7초) 천천히
-setInterval(() => { if (!view.meta || view.meta.source === 'agent' || performance.now() - (view.hostAt || 0) > 1200) { view.hostAt = performance.now(); viewTick(); } }, 70);
+setInterval(() => { if (!view.meta || view.meta.source === 'agent' || performance.now() - (view.hostAt || 0) > (view.meta.agent ? 250 : 1200)) { view.hostAt = performance.now(); viewTick(); } }, 70);
 /** 화면 위의 점 → 게스트 화면 좌표. 그림 밖이면 null */
 function guestPoint(e) {
   const m = view.meta; if (!m || !m.region) return null;
@@ -373,13 +378,14 @@ function renderDoctor() {
     // 키보드 방식: 저장된 Windows 계정을 VMware가 쓸 수 없어(예: PIN으로 로그인하는 Microsoft 계정) 화면 상태를 사람이 확인해 준다
     const keyboard = c.id === 'agent' && c.status === 'fail' && c.keyboard;
     const steps = need.length ? [`[설정] 탭에서 <b>${need.join('</b>, <b>')}</b>을(를) 입력하고 [키체인에 저장]을 누릅니다.`]
+      : keyboard && c.linux ? ['[원격 제어] 또는 [개요]의 화면에서 가상 머신 상태를 확인합니다.', '<b>로그인 화면</b>이 보이면 [비밀번호로 로그인]을 누릅니다. [설정]에 저장한 이 가상 머신의 비밀번호를 입력합니다.', '<b>바탕 화면</b>이 보이면 [키보드로 설치]를 누릅니다. 터미널(Ctrl+Alt+T)을 열고 명령 한 줄을 자동으로 입력해 게스트 에이전트를 설치합니다. 약 30초 걸리며, 그동안 가상 머신의 키보드를 사용하지 마세요.', '게스트의 키보드 입력이 영문(US)이어야 합니다.']
       : keyboard ? ['[개요]의 화면에서 가상 머신 상태를 확인합니다.', 'Windows <b>로그인 화면</b>이 보이면 [PIN으로 로그인]을 누릅니다.', 'Windows <b>바탕 화면</b>이 보이면 [키보드로 설치]를 누릅니다. 실행 창(Win+R)에 명령 한 줄을 자동으로 입력해 게스트 에이전트를 설치합니다. 약 30초 걸리며, 그동안 가상 머신의 키보드를 사용하지 마세요.', '입력이 한글로 들어가면 실패합니다. Windows 입력기를 영문(A)으로 바꾼 뒤 다시 시도하세요.']
       : meta.steps;
     if (c.status === 'fail' && !auto && steps) body.append(el('ol', {}, steps.map((s) => el('li', { html: s }))));
     if (c.status === 'fail' && auto) body.append(el('div', { class: 'check-found', style: 'margin-top:6px' }, '[자동 해결]로 바로 해결할 수 있습니다.'));
     if (c.status !== 'skipped' && c.status !== 'ok' && c.found) body.append(el('details', {}, el('summary', {}, '세부 정보'), el('div', { class: 'mono', style: 'margin-top:6px' }, c.found, c.fix && !meta.steps ? ' ' + (c.fix.steps || []).join(' ') : '')));
     let side = el('span');
-    if (keyboard) side = el('div', { class: 'row-gap' }, el('button', { class: 'btn small', onclick: (e) => vmAction('login', e.currentTarget) }, 'PIN으로 로그인'), el('button', { class: 'btn primary small', onclick: (e) => runFix(e.currentTarget, true) }, '키보드로 설치'));
+    if (keyboard) side = el('div', { class: 'row-gap' }, el('button', { class: 'btn small', onclick: (e) => vmAction('login', e.currentTarget) }, c.linux ? '비밀번호로 로그인' : 'PIN으로 로그인'), el('button', { class: 'btn primary small', onclick: (e) => runFix(e.currentTarget, true) }, '키보드로 설치'));
     else if (c.status === 'fail' && auto) side = el('button', { class: 'btn primary small', onclick: (e) => runFix(e.currentTarget) }, '자동 해결');
     else if ((c.status === 'fail' || c.status === 'warn') && meta.go) side = el('button', { class: 'btn small', onclick: () => go(meta.go) }, meta.goLabel);
     else if ((c.status === 'fail' || c.status === 'warn') && meta.action) side = el('button', { class: 'btn small', onclick: (e) => vmAction(meta.action, e.currentTarget) }, meta.actionLabel);
@@ -420,8 +426,8 @@ async function vmAction(action, button, vmx) {
   if (!v) return;
   const r = await busy(button, () => invoke('act', { action, vm: v }));
   const err = errorOf(r);
-  const okText = { start: '가상 머신을 시작했습니다.', suspend: '가상 머신을 일시 중지했습니다.', install: '게스트 에이전트를 설치했습니다.', login: r && r.signedIn ? 'Windows에 로그인했습니다.' : '로그인하지 못했습니다. 화면을 확인하세요.', release: '제어를 해제했습니다.', start_headless: '가상 머신을 창 없이 시작했습니다.', stop: '가상 머신을 종료했습니다.', window_front: 'VM 창을 열었습니다.', show_window: r && r.restarted ? '창과 함께 다시 시작했습니다. 부팅 후 로그인 화면에서 멈춥니다.' : 'VM 창을 열었습니다.', snapshot: r && r.created ? `스냅샷 “${r.name}”을 만들었습니다.` : '스냅샷을 만들지 못했습니다.' }[action];
-  toast(err || okText, !!err || (action === 'login' && !r.signedIn));
+  const okText = { start: '가상 머신을 시작했습니다.', suspend: '가상 머신을 일시 중지했습니다.', install: '게스트 에이전트를 설치했습니다.', install_confirmed: '게스트 에이전트를 설치했습니다.', login: r && r.signedIn ? '로그인했습니다.' : r && r.typed ? '비밀번호를 입력했습니다. 화면에서 결과를 확인하세요.' : '로그인하지 못했습니다. 화면을 확인하세요.', release: '제어를 해제했습니다.', start_headless: '가상 머신을 창 없이 시작했습니다.', stop: '가상 머신을 종료했습니다.', window_front: 'VM 창을 열었습니다.', show_window: r && r.restarted ? '창과 함께 다시 시작했습니다. 부팅 후 로그인 화면에서 멈춥니다.' : 'VM 창을 열었습니다.', snapshot: r && r.created ? `스냅샷 “${r.name}”을 만들었습니다.` : '스냅샷을 만들지 못했습니다.' }[action];
+  toast(err || okText, !!err || (action === 'login' && !r.signedIn && !r.typed));
   refresh();
 }
 
@@ -443,7 +449,9 @@ function vmActions(v) {
     if (win === true) actions.append(act('show_window', 'VM 창 열기'));
     else if (win === false) actions.append(confirmBtn('창 표시 (다시 시작)', '게스트를 종료하고 창과 함께 다시 시작합니다 — 한 번 더 클릭', (b) => vmAction('show_window', b, v.vmx)));
     // 게스트 에이전트는 지금 Windows 용뿐이다 — 다른 게스트에는 설치·로그인 버튼을 보이지 않는다
-    if (!isWindows(v)) { /* 호스트 쪽 기능만 */ }
+    if (!hasAgent(v)) { /* 호스트 쪽 기능만 */ }
+    // 리눅스 게스트는 화면을 볼 수 없어 사람이 확인해 주어야 한다: 로그인 화면이면 로그인, 바탕 화면이면 설치(두 번 눌러 확인)
+    else if (isLinux(v) && !connected) actions.append(confirmBtn('에이전트 설치', '바탕 화면이 보일 때만 — 한 번 더 클릭', (b) => vmAction('install_confirmed', b, v.vmx)), confirmBtn('로그인', '로그인 화면이 보일 때만 — 한 번 더 클릭', (b) => vmAction('login', b, v.vmx)));
     else if (!connected) actions.append(act('install', '에이전트 설치', 'primary'), act('login', 'Windows 로그인'));
     else actions.append(act('install', '에이전트 업데이트'));
     if (drv) actions.append(act('release', '제어 해제'));
@@ -500,8 +508,8 @@ function renderSettings() {
   const src = { env: '환경 변수', env_file: '.env 파일', keychain: '키체인', keychain_shared: '키체인 (공통 값)', none: null };
   const win = isWindows(cv);
   $('credScope').textContent = cv ? `${cv.displayName}의 자격 증명입니다. 가상 머신마다 따로 저장합니다.` : '자격 증명은 가상 머신마다 따로 저장합니다.';
-  $('credUserLabel').textContent = win ? 'Windows 사용자 이름' : '게스트 사용자 이름';
-  $('credPassLabel').textContent = win ? 'Windows 비밀번호' : '게스트 비밀번호';
+  $('credUserLabel').textContent = win ? 'Windows 사용자 이름' : '게스트 사용자 이름 (Linux에서는 사용하지 않음)';
+  $('credPassLabel').textContent = win ? 'Windows 비밀번호' : '게스트 비밀번호 (로그인 화면에서 입력)';
   $('credPinRow').hidden = !win;
   $('credNote').textContent = `빈 칸은 변경하지 않습니다. 저장된 값은 다시 표시되지 않습니다.${win ? ' PIN으로 로그인하는 계정은 PIN만 저장해도 됩니다.' : ''}${c.guest === 'keychain_shared' || c.pin === 'keychain_shared' || c.encryption === 'keychain_shared' ? ' 지금은 이전에 저장한 공통 값을 쓰고 있습니다. 여기서 저장하면 이 가상 머신 전용 값이 됩니다.' : ''}`;
   // 진단과 같은 기준으로 말한다 — 계정만 보고 「저장됨」이라 하면 암호화 비밀번호가 빠진 것을 가린다
@@ -519,7 +527,7 @@ function renderSettings() {
   const rows = [
     ['VMware Fusion', f.installed ? `${f.version || ''} (vmrun ${f.vmrunVersion || '?'})` : '설치되지 않음'],
     ['MCP 서버', p.mcpPath || '찾을 수 없음'],
-    ['게스트 에이전트 (Windows)', (p.agents || []).length ? p.agents.join(' · ') : '찾을 수 없음'],
+    ['게스트 에이전트', (p.agents || []).length ? p.agents.join(' · ') : '찾을 수 없음'],
     ['허브', hub ? `실행 중 · 포트 ${hub.port} · 연결된 에이전트 ${(hub.agents || []).length}개` : '실행 전 (첫 호출 시 자동 시작)'],
     ['macOS 방화벽', p.firewall === 'on' ? '켜짐' : p.firewall === 'off' ? '꺼짐' : '확인할 수 없음'],
   ];

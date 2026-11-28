@@ -80,7 +80,7 @@ ditto -x -k "$ZIP" "$CHECK"
 codesign --verify --deep --strict "$CHECK/X Ware.app"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$CHECK/X Ware.app/Contents/Info.plist")" = "dev.xware.app" ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$CHECK/X Ware.app/Contents/Info.plist")" = "$VERSION" ]
-[ -f "$CHECK/X Ware.app/Contents/Resources/agents/xware-agent-arm64.exe" ] && [ -f "$CHECK/X Ware.app/Contents/Resources/agents/xware-agent-x64.exe" ]
+[ -f "$CHECK/X Ware.app/Contents/Resources/agents/xware-agent-arm64.exe" ] && [ -f "$CHECK/X Ware.app/Contents/Resources/agents/xware-agent-x64.exe" ] && [ -f "$CHECK/X Ware.app/Contents/Resources/agents/xware-agent-linux-arm64" ]
 rm -rf "$CHECK"
 echo "설치 관문 통과: $VERSION"
 #endregion

@@ -21,8 +21,9 @@ fn mcp_path() -> Option<PathBuf> {
 /// 번들에 든(또는 개발 빌드의) 게스트 에이전트들 — 화면의 「구성 요소」에 보인다
 fn agent_exes() -> Vec<String> {
     let Some(dir) = mcp_path().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return Vec::new() };
-    [("ARM64", "../Resources/agents/xware-agent-arm64.exe"), ("x64", "../Resources/agents/xware-agent-x64.exe"), ("ARM64", "../aarch64-pc-windows-gnullvm/release/xware-agent.exe"), ("x64", "../x86_64-pc-windows-gnu/release/xware-agent.exe")]
+    [("Windows ARM64", "../Resources/agents/xware-agent-arm64.exe"), ("Windows x64", "../Resources/agents/xware-agent-x64.exe"), ("Windows ARM64", "../aarch64-pc-windows-gnullvm/release/xware-agent.exe"), ("Windows x64", "../x86_64-pc-windows-gnu/release/xware-agent.exe")]
         .into_iter()
+        .chain([("Linux ARM64", "../Resources/agents/xware-agent-linux-arm64"), ("Linux ARM64", "../aarch64-unknown-linux-musl/release/xware-agent")])
         .filter(|(_, rel)| dir.join(rel).exists())
         .map(|(arch, _)| arch.to_string())
         .fold(Vec::new(), |mut acc, a| {
@@ -225,6 +226,8 @@ fn act(action: String, vm: String) -> Value {
         "stop" => call_tool("vm_stop", &a, None),
         "suspend" => call_tool("vm_suspend", &a, None),
         "install" => call_tool("agent_install", &json!({ "vm": vm, "autostart": true }), None),
+        // 사람이 화면에서 바탕 화면을 확인하고 누른 것이다(리눅스 게스트: 터미널에 명령을 친다)
+        "install_confirmed" => call_tool("agent_install", &json!({ "vm": vm, "autostart": true, "desktopShowing": true }), None),
         // 사람이 화면을 보고 누른 것이다 — 로그인 화면이라는 확인으로 넘긴다(열린 바탕화면이 보이면 도구가 그래도 거절한다)
         "login" => call_tool("vm_login", &json!({ "vm": vm, "atSignInScreen": true }), None),
         "release" => call_tool("release", &a, None),
@@ -300,7 +303,7 @@ fn test_log(text: String) {
 fn viewer_frame(vm: String, max_width: u32, quality: u8) -> Value {
     let r = hub_call(&VIEW_HUB, &vm, "screenshot", json!({ "maxWidth": max_width.clamp(320, 3840), "quality": quality.clamp(30, 95) }));
     if r.get("error").is_none() {
-        return json!({ "source": "agent", "mime": "image/jpeg", "data": r["data"], "region": r["region"], "image": r["image"] });
+        return json!({ "source": "agent", "agent": true, "mime": "image/jpeg", "data": r["data"], "region": r["region"], "image": r["image"] });
     }
     let agent_error = r["error"].clone();
     let path = std::env::temp_dir().join(format!("xware-view-{}.png", std::process::id()));
@@ -310,7 +313,9 @@ fn viewer_frame(vm: String, max_width: u32, quality: u8) -> Value {
     }
     let bytes = std::fs::read(&path).unwrap_or_default();
     let _ = std::fs::remove_file(&path);
-    json!({ "source": "host", "agentError": agent_error, "mime": if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png" } else { "image/jpeg" }, "data": b64(&bytes), "image": h["image"], "region": { "x": 0, "y": 0, "w": h["screen"]["w"], "h": h["screen"]["h"] } })
+    // capture_failed: 에이전트는 붙어 있으나 화면을 못 본다(리눅스 Wayland, Windows 의 보안 바탕화면) — 리눅스라면 마우스·키보드는 에이전트로 간다
+    let agent_hands = agent_error == "capture_failed" && fusion::is_linux_guest(&vm);
+    json!({ "source": "host", "agent": agent_hands, "agentError": agent_error, "mime": if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png" } else { "image/jpeg" }, "data": b64(&bytes), "image": h["image"], "region": { "x": 0, "y": 0, "w": h["screen"]["w"], "h": h["screen"]["h"] } })
 }
 
 /// 입력 하나. 여기 적힌 것만 보낼 수 있다. 화면이 가라앉기를 기다리지 않는다(settleMs 0) — 사람이 화면을 보고 있다

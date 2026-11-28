@@ -337,7 +337,7 @@ pub fn after(d: &dyn Desktop, store: &mut SceneStore, opts: &AfterOpts, before: 
     if !settled.measured {
         // 못 본 것을 "안 바뀌었다" 로 내지 않는다
         out.insert("watched".into(), false.into());
-        out.insert("reason".into(), "The screen could not be captured after this gesture, so what it caused is unknown, not nothing. This happens when the gesture brought up a UAC prompt or the lock screen: those live on a separate secure desktop the agent cannot see. vm_screenshot shows it.".into());
+        out.insert("reason".into(), if cfg!(target_os = "linux") { "This Linux agent cannot capture the screen, so what the gesture caused was not watched: unknown, not nothing. Call screenshot to look (the picture is taken from the Mac)." } else { "The screen could not be captured after this gesture, so what it caused is unknown, not nothing. This happens when the gesture brought up a UAC prompt or the lock screen: those live on a separate secure desktop the agent cannot see. vm_screenshot shows it." }.into());
         return Value::Object(out);
     }
     let changed = vision::merge(settled.changed.iter().filter_map(|r| vision::clip(*r, screen)).collect(), 24, 6);

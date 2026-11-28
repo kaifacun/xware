@@ -123,9 +123,16 @@ pub fn desktop() -> Result<Box<dyn Desktop>, OpError> {
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_mutter;
 
+/// 리눅스: Wayland 세션이면 GNOME 의 원격 제어 인터페이스로, 아니면 X11 로
 #[cfg(target_os = "linux")]
 pub fn desktop() -> Result<Box<dyn Desktop>, OpError> {
+    let wayland = std::env::var("XDG_SESSION_TYPE").map(|s| s == "wayland").unwrap_or(false) || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    if wayland {
+        return Ok(Box::new(linux_mutter::MutterDesktop::new()?));
+    }
     Ok(Box::new(linux::LinuxDesktop::new()?))
 }
 

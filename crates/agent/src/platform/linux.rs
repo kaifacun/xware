@@ -489,6 +489,17 @@ impl Desktop for LinuxDesktop {
     }
 
     fn launch(&self, args: LaunchArgs) -> OpResult {
+        launch(args)
+    }
+
+    fn recorder(&self, _path: &str, _w: i32, _h: i32, _fps: u32) -> Result<Box<dyn Recorder + Send>, OpError> {
+        Err(err("unsupported", "Screen recording is not implemented for Linux guests yet."))
+    }
+}
+
+/// 프로그램·문서·주소를 연다(X11·Wayland 공통)
+pub fn launch(args: LaunchArgs) -> OpResult {
+    {
         // 경로·이름이면 그대로 띄우고, 문서·주소면 xdg-open 이 맡는다
         let direct = which(&args.path);
         let mut cmd = match &direct {
@@ -510,10 +521,6 @@ impl Desktop for LinuxDesktop {
         }
         let child = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| err(if e.kind() == std::io::ErrorKind::NotFound { "not_found" } else { "launch_failed" }, format!("Could not open {:?}: {e}", args.path)))?;
         Ok(json!({ "launched": args.path, "pid": child.id(), "via": if direct.is_some() { "exec" } else { "xdg-open" } }))
-    }
-
-    fn recorder(&self, _path: &str, _w: i32, _h: i32, _fps: u32) -> Result<Box<dyn Recorder + Send>, OpError> {
-        Err(err("unsupported", "Screen recording is not implemented for Linux guests yet."))
     }
 }
 

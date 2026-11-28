@@ -32,8 +32,11 @@ if [ "$SKIP_ARM64" = 0 ]; then
   PATH="${MINGW:+$MINGW:}$PATH" CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER=aarch64-w64-mingw32-clang \
     cargo build --release --target aarch64-pc-windows-gnullvm -p xware-agent
 fi
+# 리눅스 게스트(ARM64) 에이전트 — cargo-zigbuild 로 정적 실행 파일을 만든다
+LINUX_EXE=target/aarch64-unknown-linux-musl/release/xware-agent
+cargo zigbuild --release --target aarch64-unknown-linux-musl -p xware-agent
 # 낡은 에이전트를 묶지 않는다: exe 가 에이전트 소스보다 오래됐으면 멈춘다
-for exe in "$ARM64_EXE" target/x86_64-pc-windows-gnu/release/xware-agent.exe; do
+for exe in "$ARM64_EXE" target/x86_64-pc-windows-gnu/release/xware-agent.exe "$LINUX_EXE"; do
   [ -f "$exe" ] || { echo "missing $exe — build it first (see README)"; exit 1; }
   if [ -n "$(find crates/agent/src crates/proto/src -newer "$exe" -name '*.rs' | head -1)" ]; then
     if [ "$ALLOW_STALE" = 1 ]; then echo "WARNING: $exe is older than the agent source (bundled anyway: --allow-stale)";
@@ -49,6 +52,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/agents"
 cp target/release/xware-app target/release/xware-mcp "$APP/Contents/MacOS/"
 cp "$ARM64_EXE" "$APP/Contents/Resources/agents/xware-agent-arm64.exe"
 cp target/x86_64-pc-windows-gnu/release/xware-agent.exe "$APP/Contents/Resources/agents/xware-agent-x64.exe"
+cp "$LINUX_EXE" "$APP/Contents/Resources/agents/xware-agent-linux-arm64"
 cp assets/icons/icon.icns "$APP/Contents/Resources/icon.icns"
 cat > "$APP/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>

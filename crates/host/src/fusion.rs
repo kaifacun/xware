@@ -254,6 +254,35 @@ pub fn is_running(vmx: &str) -> Res<bool> {
     Ok(running()?.iter().any(|v| v == vmx))
 }
 
+/// 게스트 OS 가 리눅스인가(.vmx 의 guestOS: arm-ubuntu-64 · debian12-64 · other6xlinux-64 …)
+pub fn is_linux_guest(vmx: &str) -> bool {
+    let os = vmx_value(vmx, "guestOS").unwrap_or_default().to_lowercase();
+    ["ubuntu", "linux", "debian", "fedora", "centos", "rhel", "suse", "rocky", "alma"].iter().any(|k| os.contains(k))
+}
+
+/// VMware Tools 없이 게스트의 주소를 안다: VMware 의 DHCP 기록에서 이 VM 의 네트워크 카드 주소(MAC)를 찾는다.
+/// 같은 MAC 의 기록이 여럿이면 파일에서 나중 것(최근 것)을 쓴다. NAT·호스트 전용 망에서만 통한다
+pub fn guest_ip_from_leases(vmx: &str) -> Option<String> {
+    let mac = vmx_value(vmx, "ethernet0.generatedAddress").or_else(|| vmx_value(vmx, "ethernet0.address"))?.to_lowercase();
+    let mut found = None;
+    for entry in std::fs::read_dir("/var/db/vmware").ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("vmnet-dhcpd-") || !name.ends_with(".leases") {
+            continue;
+        }
+        let mut ip = None;
+        for line in std::fs::read_to_string(entry.path()).unwrap_or_default().lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("lease ") {
+                ip = rest.split_whitespace().next().map(|s| s.to_string());
+            } else if line.starts_with("hardware ethernet") && line.to_lowercase().contains(&mac) {
+                found = ip.clone();
+            }
+        }
+    }
+    found
+}
+
 /// 도는 VM 에 Fusion 창이 있는가. 실측(2026-11-28, Fusion 26.0.1): VM 프로세스(vmware-vmx)의 인자가
 /// Fusion 앱이 켠 것은 `name=VMware Fusion;`, vmrun 이 창 없이 켠 것은 `name=vmrun;` 이다. 찾지 못하면 None
 pub fn has_window(vmx: &str) -> Option<bool> {

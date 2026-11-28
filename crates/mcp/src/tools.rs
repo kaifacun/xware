@@ -29,7 +29,7 @@ A gesture result tells you what was sent and what changed on screen, not what th
 The guest has one mouse and one keyboard. If another session is driving, a gesture fails with desktop_busy and names that session; looking is always allowed. Call release when you finish so others need not wait out the idle time. \
 agent_install plants or updates that agent through vmrun; desktop tools fail with agent_not_installed or agent_not_connected until it has called in. When a window exposes nothing to scene (games, custom-drawn apps), use scene with ocr true or read_text: the visible text comes back with exact coordinates. clipboard_set then ctrl+v pastes long text at once; ctrl+c then clipboard_get reads a selection exactly. launch opens a program, document or URL directly; file_put and file_get move files; record_start records the screen. \
 THE SECURE DESKTOP: a UAC consent prompt, the lock screen and the sign-in screen are outside the agent: it can neither see nor click them, and a gesture that raises one reports that the screen could not be captured. screenshot then returns a picture taken from outside the VM instead. Look at it, then answer with vm_key (alt+y for Yes, alt+n for No on a UAC prompt; there is no mouse there), or vm_login at the sign-in screen after a reboot. Never answer a prompt you have not looked at. \
-Only a Windows guest has an agent so far. \
+LINUX GUESTS (GNOME on Wayland, ARM64) have an agent with hands but no eyes: click, hover, scroll, drag, type_text, press_key and launch work, screenshot is taken from the Mac (about 0.3 s, whole screen, full size), and a gesture result cannot say what changed (after.watched false), so look with screenshot after acting. scene, observe, windows, window_set, read_text, clipboard and recording are not available there: work from the picture and click by coordinates. Its agent is installed by typing one command into a terminal (agent_install with desktopShowing true once you have seen the desktop), and vm_login types the stored password when you have seen the sign-in screen (atSignInScreen true). Other guest systems have no agent. \
 Snapshots are the safety net: snapshot_create before installing or reconfiguring, snapshot_revert to go back. A revert discards everything in the guest since that snapshot, for everyone using that VM, and cannot be undone.";
 
 //#region 인자 스키마 조각
@@ -272,7 +272,9 @@ pub fn call(server: &mut Server, name: &str, args: Value) -> Res<Output> {
                     if let Some(m) = out.result.as_object_mut() {
                         m.insert("agentCould".into(), false.into());
                         m.insert("agentError".into(), e.code.clone().into());
-                        m.insert("note".into(), if e.code == "capture_failed" {
+                        m.insert("note".into(), if e.code == "capture_failed" && fusion::is_linux_guest(&vm.vmx) {
+                            "This Linux guest's agent cannot capture the screen (Wayland), so the picture was taken from the Mac. It is the WHOLE screen at full size (region, window and maxWidth were ignored): its pixels are the guest's pixels, so use positions read off it directly. The agent's mouse and keyboard work normally."
+                        } else if e.code == "capture_failed" {
                             "The agent could not capture, which happens on a secure desktop: a UAC prompt or the lock screen. This picture was taken from outside the VM and is the WHOLE screen (region and window were ignored). The agent's mouse and keyboard do not reach that screen: use vm_key (alt+y / alt+n on a UAC prompt) or vm_login at the sign-in screen."
                         } else {
                             "The agent is not connected, so this picture was taken from outside the VM and is the WHOLE screen. If it shows the sign-in screen use vm_login; if it shows the desktop run agent_install."
@@ -583,6 +585,11 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
     };
     let guest_os = fusion::vmx_value(&vm.vmx, "guestOS").unwrap_or_default();
     let network = fusion::vmx_value(&vm.vmx, "ethernet0.connectionType").unwrap_or_default();
+    if fusion::is_linux_guest(&vm.vmx) {
+        out.push(check("vm", "Virtual machine", if network == "bridged" { "warn" } else { "ok" }, format!("{:?} ({guest_os}, network {network}). Linux guest: the agent sends the mouse and keyboard through the GNOME remote desktop interface (Wayland) or X11, and the screen is captured from this Mac.", vm.display_name)));
+        doctor_linux(server, args, fix, did, &vm, &mut out);
+        return out;
+    }
     if !guest_os.to_lowercase().contains("windows") {
         let mut c = with_fix(check("vm", "Virtual machine", "fail", format!("{:?} runs {guest_os}, and X Ware has a guest agent for Windows only so far.", vm.display_name)), "user", &["Use a Windows virtual machine for the desktop tools. For this one the host-side tools still work: vm_start, vm_stop, vm_suspend, vm_screenshot, vm_key, vm_type and the snapshot tools.".into()]);
         // 화면이 「고장」이 아니라 「아직 지원하지 않는 게스트」로 말할 수 있게
@@ -942,6 +949,9 @@ fn agent_sees_lock(server: &mut Server, vmx: &str) -> Option<bool> {
 /// 잠금·로그인 화면에서 설정된 사용자로 들어간다. PIN 이나 비밀번호는 맥의 자격증명 저장소에서 읽어 바깥 키보드로 친다
 fn login(server: &mut Server, args: &Value) -> Res<Output> {
     let vm = resolve(args)?;
+    if fusion::is_linux_guest(&vm.vmx) {
+        return login_linux(server, args, &vm);
+    }
     let c = creds::read(Some(&vm.vmx));
     let (secret, is_pin) = c.sign_in_secret().map(|(s, p)| (s.to_string(), p)).ok_or_else(|| Fail::new("guest_credentials_missing", "No Windows PIN or password is configured. Set one in the X Ware app (Settings), or as XWARE_VM_PIN or XWARE_VM_PASS."))?;
     if secret.chars().any(|ch| mks::usage_for_char(ch).is_none() || ch == '\n' || ch == '\t') {
@@ -1057,6 +1067,18 @@ fn login(server: &mut Server, args: &Value) -> Res<Output> {
 /// 찾는 순서: `XWARE_AGENT_EXE` → 앱 번들의 `Contents/Resources/agents/` → 실행 파일 옆 → 개발 빌드 자리
 pub fn agent_exe_for(vmx: &str) -> Res<std::path::PathBuf> {
     let arm = fusion::vmx_value(vmx, "guestOS").map(|g| g.to_lowercase().starts_with("arm")).unwrap_or(false);
+    if fusion::is_linux_guest(vmx) {
+        // 리눅스 에이전트는 지금 ARM64 용만 짓는다(Apple silicon 의 Fusion 게스트)
+        if !arm {
+            return Err(Fail::new("agent_binary_missing", "X Ware ships a Linux guest agent for ARM64 only so far, and this guest is not ARM64."));
+        }
+        let mut candidates: Vec<std::path::PathBuf> = std::env::var("XWARE_AGENT_EXE").ok().map(|p| vec![p.into()]).unwrap_or_default();
+        if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+            candidates.push(dir.join("../Resources/agents/xware-agent-linux-arm64"));
+            candidates.push(dir.join("../aarch64-unknown-linux-musl/release/xware-agent"));
+        }
+        return candidates.iter().find(|p| p.exists()).and_then(|p| p.canonicalize().ok()).ok_or_else(|| Fail::new("agent_binary_missing", format!("The Linux guest agent program was not found. Looked at: {}. Reinstall X Ware, or build it: cargo zigbuild --release --target aarch64-unknown-linux-musl -p xware-agent", candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "))));
+    }
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(p) = std::env::var("XWARE_AGENT_EXE") {
         candidates.push(p.into());
@@ -1089,6 +1111,9 @@ pub fn file_fingerprint(path: &std::path::Path) -> Option<String> {
 fn install(server: &mut Server, args: &Value) -> Res<Output> {
     const GUEST_DIR: &str = "C:\\xware";
     let vm = resolve(args)?;
+    if fusion::is_linux_guest(&vm.vmx) {
+        return install_linux(server, args, &vm);
+    }
     let autostart = args.get("autostart").and_then(|v| v.as_bool()).unwrap_or(false);
     let exe = agent_exe_for(&vm.vmx)?;
     let steps: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
@@ -1212,6 +1237,289 @@ fn install(server: &mut Server, args: &Value) -> Res<Output> {
         "steps": steps.into_inner(),
         "note": if connected { Value::Null } else { "The agent was started but had not called in after 10 s. Read C:\\xware\\agent.log in the guest, or try desktop_info in a few seconds.".into() },
     }))
+}
+//#endregion
+
+//#region 리눅스 게스트 — 로그인·에이전트 설치·점검. VMware Tools 와 게스트 계정(vmrun) 없이 호스트 키보드로 한다
+/// 리눅스 게스트의 주소: VMware Tools 가 있으면 vmrun, 없으면 VMware 의 DHCP 기록
+fn linux_guest_ip(vmx: &str) -> Res<String> {
+    if let Some(ip) = fusion::guest_ip_from_leases(vmx) {
+        return Ok(ip);
+    }
+    fusion::vmrun(&["getGuestIPAddress", vmx], false, Duration::from_secs(30)).map(|c| c.stdout.trim().to_string()).map_err(|e| Fail::new("guest_ip_unknown", format!("The guest's address could not be found: VMware's DHCP records hold no lease for this VM's network card, and VMware Tools did not answer ({}). The guest needs NAT networking (\"Share with my Mac\") and must have booted far enough to get an address.", e.message)))
+}
+
+/// 리눅스 로그인 화면(GDM)에서 저장된 비밀번호를 호스트 키보드로 친다.
+/// ★ 화면을 볼 수 없으므로 **부르는 쪽이 로그인 화면임을 확인했을 때만**(atSignInScreen) 친다 — 열린 바탕화면에 치면 비밀번호가 창에 찍힌다
+fn login_linux(server: &mut Server, args: &Value, vm: &fusion::Vm) -> Res<Output> {
+    let c = creds::read(Some(&vm.vmx));
+    let secret = c.guest_pass.clone().ok_or_else(|| Fail::new("guest_credentials_missing", "No password is stored for this Linux guest. Set it in the X Ware app (Settings, with this virtual machine selected)."))?;
+    if secret.chars().any(|ch| mks::usage_for_char(ch).is_none() || ch == '\n' || ch == '\t') {
+        return Err(Fail::new("untypable_text", "The stored password holds a character that is not on a US keyboard, so the outside keyboard cannot type it. Nothing was typed."));
+    }
+    if agent_here(server, &vm.vmx) {
+        return Err(Fail::new("not_at_sign_in", "The guest agent is connected, so a user is signed in to the desktop. Nothing was typed."));
+    }
+    if args.get("atSignInScreen").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(Fail::new("sign_in_unconfirmed", "X Ware cannot tell whether this Linux guest is showing its sign-in screen, so nothing was typed: a password typed at an open desktop lands in whatever has the keyboard. Look with vm_screenshot: if it shows the sign-in screen with the password field, call vm_login again with atSignInScreen true."));
+    }
+    if host_keys_marker(&vm.vmx).exists() {
+        return Err(Fail::new("host_keys_lost", format!("{HOST_KEYS_LOST} Nothing was typed.")));
+    }
+    store::journal("vm_login", &vm.vmx, "password", "sent");
+    let started = std::time::Instant::now();
+    // Shift 한 번으로 꺼진 화면을 깨운다(글자가 들어가지 않는 글쇠). 사용자가 하나뿐이면 GDM 은 비밀번호 칸에서 기다린다
+    mks::key(&vm.vmx, 0, mks::SHIFT)?;
+    std::thread::sleep(Duration::from_millis(1200));
+    mks::type_text(&vm.vmx, &secret)?;
+    mks::key(&vm.vmx, 40, 0)?;
+    let typed_ms = started.elapsed().as_millis() as u64;
+    // 들어갔는지는 에이전트가 걸어 오는 것으로만 안다(자동 시작이 설치되어 있을 때)
+    let wait = Duration::from_millis(args.get("waitForAgentMs").and_then(|v| v.as_u64()).unwrap_or(45_000).min(120_000));
+    let has_token = agent::token(&vm.vmx).is_some();
+    let mut connected = false;
+    while has_token && started.elapsed() < wait {
+        if agent_here(server, &vm.vmx) {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    store::journal("vm_login", &vm.vmx, "", if connected { "ok" } else { "unknown" });
+    plain(json!({ "typed": true, "typedMs": typed_ms, "signedIn": if connected { Value::from(true) } else { Value::Null }, "agentConnected": connected, "evidence": "caller",
+        "note": if connected { Value::Null } else { Value::from(if has_token { "The password was typed and Enter pressed, but the guest agent has not called in, so whether the sign-in worked is not known. Look with vm_screenshot." } else { "The password was typed and Enter pressed. No agent is installed in this guest yet, so X Ware cannot confirm the sign-in: look with vm_screenshot, then call agent_install with desktopShowing true." }) } }))
+}
+
+/// 리눅스 게스트에 에이전트를 넣는다: 터미널을 열고(Ctrl+Alt+T) 짧은 명령 하나를 쳐서, 게스트가 이 Mac 의 일회용 주소에서 내려받게 한다.
+/// 사용자 권한만 쓴다(~/.local/share/xware, 자동 시작은 ~/.config/autostart). sudo 는 쓰지 않는다
+fn install_linux(server: &mut Server, args: &Value, vm: &fusion::Vm) -> Res<Output> {
+    use std::io::{Read, Write};
+    let autostart = args.get("autostart").and_then(|v| v.as_bool()).unwrap_or(false);
+    let exe = agent_exe_for(&vm.vmx)?;
+    if !fusion::is_running(&vm.vmx)? {
+        return Err(Fail::new("vm_not_running", "The virtual machine is not running. Call vm_start (or doctor with fix true) first."));
+    }
+    // 터미널에 치려면 바탕화면이 열려 있어야 한다. 증거: 에이전트가 붙어 있다(=사용자 세션이 있다), 또는 부르는 쪽이 확인했다
+    let connected_before = agent_here(server, &vm.vmx);
+    if !connected_before && args.get("desktopShowing").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(Fail::new("desktop_unconfirmed", "On a Linux guest the agent is installed through the keyboard: X Ware opens a terminal (Ctrl+Alt+T) and types one short command. That needs a signed-in desktop, and X Ware cannot see whether there is one. Look with vm_screenshot: if it shows the desktop, call agent_install again with desktopShowing true; if it shows the sign-in screen, call vm_login with atSignInScreen true first. Nothing was typed."));
+    }
+    if host_keys_marker(&vm.vmx).exists() {
+        return Err(Fail::new("host_keys_lost", format!("{HOST_KEYS_LOST} Nothing was typed.")));
+    }
+    let guest_ip = linux_guest_ip(&vm.vmx)?;
+    let hub_address = xware_host::hub::host_address_for(&guest_ip).ok_or_else(|| Fail::new("no_route_from_guest", format!("The guest is at {guest_ip}, but this Mac has no address on a VM network that contains it, so the agent would have nowhere to call. Use NAT networking (\"Share with my Mac\").")))?;
+    let token_path = agent::token_path(&vm.vmx);
+    if agent::token(&vm.vmx).is_none() {
+        store::write_private(&token_path, &format!("{}{}", xware_proto::auth::nonce(), xware_proto::auth::nonce())).map_err(|e| Fail::new("store_failed", e.to_string()))?;
+    }
+    let token = agent::token(&vm.vmx).ok_or_else(|| Fail::new("store_failed", "the agent token could not be read back"))?;
+    let config = json!({ "hub": hub_address, "vm": store::vm_key(&vm.vmx) }).to_string();
+    // 허브가 떠 있어야 에이전트가 걸 곳이 있다
+    server.hub()?;
+
+    //#region 일회용 내려받기 주소
+    let host_ip = hub_address.rsplit_once(':').map(|(h, _)| h).unwrap_or(&hub_address).to_string();
+    let listener = std::net::TcpListener::bind((host_ip.as_str(), 0)).map_err(|e| Fail::new("install_server_failed", format!("could not open a one-time download port on {host_ip}: {e}")))?;
+    listener.set_nonblocking(true).map_err(|e| Fail::new("install_server_failed", e.to_string()))?;
+    let port = listener.local_addr().map_err(|e| Fail::new("install_server_failed", e.to_string()))?.port();
+    let key = &xware_proto::auth::nonce()[..24];
+    let base = format!("http://{host_ip}:{port}/{key}");
+    let agent_bytes = std::fs::read(&exe).map_err(|e| Fail::new("agent_binary_missing", e.to_string()))?;
+    // 게스트에서 도는 셸 스크립트. wget 이 없으면 curl 로 받는다. 먼저 다 받아 놓고(.new) 그 다음에 도는 에이전트를 내린다
+    let mut script = format!("#!/bin/sh\nB={base}\nD=\"$HOME/.local/share/xware\"\nget() {{ wget -qO \"$2\" \"$1\" 2>/dev/null || curl -sfo \"$2\" \"$1\"; }}\nmkdir -p \"$D\" || {{ get $B/failed /dev/null; exit 1; }}\n");
+    script += "for n in agent-token agent.json xware-agent; do get $B/$n \"$D/$n.new\" || { get $B/failed /dev/null; exit 1; }; done\n";
+    script += "pkill -x xware-agent 2>/dev/null; sleep 1\nfor n in agent-token agent.json xware-agent; do mv -f \"$D/$n.new\" \"$D/$n\"; done\nchmod 700 \"$D/xware-agent\"; chmod 600 \"$D/agent-token\"\n";
+    if autostart {
+        script += "mkdir -p \"$HOME/.config/autostart\"\nprintf '[Desktop Entry]\\nType=Application\\nName=X Ware agent\\nExec=%s/xware-agent\\nX-GNOME-Autostart-enabled=true\\nNoDisplay=true\\n' \"$D\" > \"$HOME/.config/autostart/xware-agent.desktop\"\n";
+    }
+    if autostart {
+        // 자동화용 게스트는 화면이 꺼지며 잠기면 손을 쓸 수 없다(실측: 5분 뒤 잠겨, 친 명령이 비밀번호 칸에 들어갔다) — 이 사용자의 화면 꺼짐·자동 잠금을 끈다
+        script += "gsettings set org.gnome.desktop.session idle-delay 0 2>/dev/null\ngsettings set org.gnome.desktop.screensaver lock-enabled false 2>/dev/null\n";
+    }
+    // 터미널이 닫혀도 살아 있게 제 세션으로 띄운다
+    script += "setsid nohup \"$D/xware-agent\" >/dev/null 2>&1 < /dev/null &\nget $B/done /dev/null\n";
+    //#endregion
+
+    let mut steps: Vec<Value> = Vec::new();
+    let started = std::time::Instant::now();
+    store::journal("agent_install", &vm.vmx, "keyboard (linux)", "sent");
+    // 터미널을 열고 한 줄을 친다. 끝의 exit 로 터미널을 닫는다
+    mks::key(&vm.vmx, 23, mks::CTRL | mks::ALT)?;
+    std::thread::sleep(Duration::from_millis(3500));
+    let line = format!("(wget -qO- {base}/xw.sh || curl -s {base}/xw.sh) | sh; exit");
+    let typed = mks::type_text(&vm.vmx, &line)?;
+    mks::key(&vm.vmx, 40, 0)?;
+    steps.push(json!({ "step": "opened a terminal (Ctrl+Alt+T) and typed the command", "keys": typed, "ms": started.elapsed().as_millis() as u64 }));
+
+    //#region 게스트가 가지러 오기를 기다린다 — 가지러 온 것이 증거다
+    let entered = std::time::Instant::now();
+    let (mut fetched, mut done, mut failed) = (Vec::<String>::new(), false, false);
+    while !done && !failed {
+        let limit = if fetched.is_empty() { Duration::from_secs(25) } else { Duration::from_secs(120) };
+        if entered.elapsed() > limit {
+            break;
+        }
+        let (mut stream, peer) = match listener.accept() {
+            Ok(x) => x,
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+        if peer.ip().to_string() != guest_ip {
+            continue;
+        }
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+        let mut buf = [0u8; 2048];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let request = String::from_utf8_lossy(&buf[..n]);
+        let path = request.split_whitespace().nth(1).unwrap_or("");
+        let name = path.strip_prefix(&format!("/{key}/")).unwrap_or("");
+        let body: Option<&[u8]> = match name {
+            "xw.sh" => Some(script.as_bytes()),
+            "agent-token" => Some(token.as_bytes()),
+            "agent.json" => Some(config.as_bytes()),
+            "xware-agent" => Some(&agent_bytes),
+            "done" => {
+                done = true;
+                Some(b"ok")
+            }
+            "failed" => {
+                failed = true;
+                Some(b"ok")
+            }
+            _ => None,
+        };
+        match body {
+            Some(b) => {
+                let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len()).as_bytes());
+                let _ = stream.write_all(b);
+                fetched.push(name.to_string());
+            }
+            None => {
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        }
+    }
+    //#endregion
+    steps.push(json!({ "step": "guest downloaded", "files": fetched, "ms": started.elapsed().as_millis() as u64 }));
+    if fetched.is_empty() {
+        store::journal("agent_install", &vm.vmx, "keyboard (linux)", "failed");
+        return Err(Fail::new("keyboard_install_no_fetch", "The command was typed, but the guest never came to download the agent. Usual causes: the guest was not showing a signed-in desktop, the terminal shortcut (Ctrl+Alt+T) is not set, the keyboard layout is not US/English, or the guest cannot reach this Mac. Look with vm_screenshot to see what was typed where."));
+    }
+    if failed || !done {
+        store::journal("agent_install", &vm.vmx, "keyboard (linux)", "failed");
+        return Err(Fail::new("keyboard_install_failed", format!("The guest started the installation but did not finish it (downloaded: {}). Look with vm_screenshot.", fetched.join(", "))));
+    }
+    store::journal("agent_install", &vm.vmx, "keyboard (linux)", "ok");
+    let mut connected = false;
+    for _ in 0..60 {
+        if agent_here(server, &vm.vmx) {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    plain(json!({
+        "installed": true, "connected": connected, "method": "one-time download from this Mac, started by typing one command into a terminal",
+        "guestDir": "~/.local/share/xware", "agentCallsInTo": hub_address,
+        "autostart": if autostart { "added to this user's startup programs (~/.config/autostart/xware-agent.desktop); also turned off this user's screen blanking and automatic screen lock (gsettings: org.gnome.desktop.session idle-delay 0, org.gnome.desktop.screensaver lock-enabled false), because a locked screen stops every tool" } else { "not set: after a reboot the agent must be started again" },
+        "steps": steps,
+        "note": if connected { Value::Null } else { "The agent was started but had not called in after 15 s. Read ~/.local/share/xware/agent.log in the guest.".into() },
+    }))
+}
+
+/// 리눅스 게스트의 점검. Windows 와 달리 VMware Tools 와 게스트 계정(vmrun)을 쓰지 않는다 — 화면은 이 Mac 이 찍고, 로그인·설치는 호스트 키보드로 한다
+fn doctor_linux(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value>, vm: &fusion::Vm, out: &mut Vec<Value>) {
+    const AFTER: &[(&str, &str)] = &[("power", "VM running"), ("tools", "VMware Tools in the guest"), ("signin", "Signed in to the guest desktop"), ("agent", "Guest agent connected")];
+    let skip = |out: &mut Vec<Value>, from: usize, why: &str| {
+        for (id, title) in &AFTER[from..] {
+            out.push(check(id, title, "skipped", why));
+        }
+    };
+    //#region 자격 증명 — 암호화된 VM 이면 그 비밀번호만 꼭 필요하다. 게스트 비밀번호는 로그인 화면에서 칠 때만 쓴다
+    let cr = creds::read(Some(&vm.vmx));
+    if fusion::is_encrypted(&vm.vmx) && cr.encryption_pass.is_none() {
+        let mut c = check("credentials", "Credentials", "fail", "Missing: the VM encryption password.");
+        c["missing"] = json!(["encryption"]);
+        out.push(with_fix(c, "user", &["Open the X Ware app, select this virtual machine in Settings and store the VM encryption password.".into()]));
+        skip(out, 0, "Needs the encryption password first.");
+        return;
+    }
+    let mut c = check("credentials", "Credentials", "ok", if cr.guest_pass.is_some() { format!("Guest password from {} (typed only at the sign-in screen). Values are never shown.", cr.guest_source) } else { "No guest password is stored. That is fine if the guest signs in automatically; otherwise X Ware cannot sign in for you.".to_string() });
+    c["guestAccess"] = "keyboard".into();
+    out.push(c);
+    //#endregion
+
+    //#region 전원
+    let mut running = fusion::is_running(&vm.vmx).unwrap_or(false);
+    let mut cold_started = false;
+    let was_suspended = fusion::is_suspended(&vm.vmx);
+    if !running && fix {
+        let r = start_vm(&vm.vmx, true);
+        did.push(json!({ "did": "started the virtual machine", "ok": r.is_ok(), "detail": r.as_ref().err().map(|e| e.message.clone()) }));
+        running = fusion::is_running(&vm.vmx).unwrap_or(false);
+        cold_started = running && !was_suspended;
+    }
+    if !running {
+        out.push(with_fix(check("power", "VM running", "fail", if was_suspended { "Suspended." } else { "Powered off." }), "doctor", &["Call doctor with fix true, or vm_start.".into()]));
+        skip(out, 1, "Needs a running virtual machine first.");
+        return;
+    }
+    out.push(check("power", "VM running", "ok", "Running."));
+    out.push(check("tools", "VMware Tools in the guest", "ok", "Not needed for a Linux guest: X Ware does not use VMware Tools there."));
+    //#endregion
+
+    //#region 로그인과 에이전트
+    let has_token = agent::token(&vm.vmx).is_some();
+    let mut connected = agent_here(server, &vm.vmx);
+    // 자동 시작이 설치된 게스트는 로그인되면 에이전트가 스스로 건다. 방금 켰으면 부팅을 기다린다(실측 없이 넉넉히 90초), 아니면 허브가 방금 떴을 때를 위해 잠깐
+    let wait = if cold_started && has_token { 180 } else if has_token { 14 } else { 0 };
+    for _ in 0..wait {
+        if connected {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        connected = agent_here(server, &vm.vmx);
+    }
+    let desktop_confirmed = args.get("desktopShowing").and_then(|v| v.as_bool()) == Some(true);
+    if !connected && fix {
+        // 우리가 방금 켰고, 자동 시작하는 에이전트가 90초 안에 걸어 오지 않았다 → 로그인 화면에서 멈춰 있다고 본다
+        if cold_started && has_token && cr.guest_pass.is_some() && !desktop_confirmed {
+            let r = login(server, &json!({ "vm": vm.vmx, "waitForAgentMs": 60000, "atSignInScreen": true }));
+            did.push(json!({ "did": "typed the password at the sign-in screen", "ok": r.as_ref().map(|o| o.result["signedIn"] == true).unwrap_or(false), "measured": r.as_ref().map(|o| !o.result["signedIn"].is_null()).unwrap_or(true), "detail": r.as_ref().err().map(|e| e.message.clone()) }));
+            connected = agent_here(server, &vm.vmx);
+        }
+        // 사람이 바탕화면이 보인다고 확인해 주었으면 설치한다
+        if !connected && desktop_confirmed {
+            let r = install(server, &json!({ "vm": vm.vmx, "autostart": true, "desktopShowing": true }));
+            did.push(json!({ "did": "installed the guest agent through a terminal", "ok": r.as_ref().map(|o| o.result["connected"] == true).unwrap_or(false), "detail": r.as_ref().err().map(|e| format!("{}: {}", e.code, e.message)) }));
+            connected = agent_here(server, &vm.vmx);
+        }
+    }
+    if !connected {
+        out.push(check("signin", "Signed in to the guest desktop", "warn", "Not known: without a connected agent X Ware cannot see whether this Linux guest shows its sign-in screen or a desktop. Look with vm_screenshot."));
+        let mut c = check("agent", "Guest agent connected", "fail", if has_token { "The agent is installed but has not called in. Either nobody is signed in to the desktop, or the agent is not running." } else { "No agent has been installed in this guest from this Mac." });
+        c["keyboard"] = true.into();
+        c["linux"] = true.into();
+        out.push(with_fix(c, "agent", &[
+            "Look at the guest with vm_screenshot.".into(),
+            "If it shows the sign-in screen: call vm_login with atSignInScreen true (it types the stored password), then look again.".into(),
+            "If it shows the desktop: call doctor with fix true and desktopShowing true (or agent_install with desktopShowing true). X Ware opens a terminal with Ctrl+Alt+T and types one command; the guest keyboard layout must be English (US).".into(),
+        ]));
+        return;
+    }
+    out.push(check("signin", "Signed in to the guest desktop", "ok", "A user is signed in (the agent runs inside the desktop session)."));
+    let info = server.agent_call(&vm.vmx, "info", json!({})).ok();
+    let found = info.as_ref().map(|i| format!("Version {} ({}), session {}, screen {}x{}. Input through {}; the screen is captured from this Mac.", i["agentVersion"].as_str().unwrap_or("?"), i["agentArch"].as_str().unwrap_or("?"), i["session"].as_str().unwrap_or("?"), i["screen"]["primary"]["w"], i["screen"]["primary"]["h"], i["input"].as_str().unwrap_or("X11"))).unwrap_or_else(|| "Connected.".into());
+    out.push(check("agent", "Guest agent connected", "ok", found));
+    if host_keys_marker(&vm.vmx).exists() {
+        out.push(check("hostkeys", "Outside keyboard", "warn", HOST_KEYS_LOST));
+    }
+    //#endregion
 }
 //#endregion
 
