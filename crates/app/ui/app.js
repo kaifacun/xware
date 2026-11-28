@@ -470,6 +470,18 @@ function renderConnect() {
   const path = p.mcpPath || '<xware-mcp 경로>';
   $('cmdClaude').textContent = `claude mcp add --scope user xware -- "${path}"`;
   $('cmdJson').textContent = JSON.stringify({ mcpServers: { xware: { command: path } } }, null, 2);
+  //#region MCP 서버 업데이트 안내 — 앱이 업데이트되어도 AI 클라이언트가 띄워 둔 MCP 서버는 이전 버전으로 계속 돈다
+  const stale = p.staleMcpServers || 0;
+  const other = (p.registeredIn || {}).claude === 'other';
+  const notes = [];
+  if (stale) notes.push(el('div', {}, el('b', {}, `실행 중인 MCP 서버 ${stale}개가 이전 버전입니다`), 'X Ware가 업데이트되었지만 AI 클라이언트가 이전 MCP 서버를 계속 쓰고 있습니다. Claude Code에서는 /mcp 를 입력해 xware를 다시 연결하거나 세션을 다시 시작하세요. 다른 클라이언트는 다시 시작하면 됩니다.'));
+  if (other) notes.push(el('div', {}, el('b', {}, 'Claude Code에 다른 경로의 MCP 서버가 등록되어 있습니다'), '아래 [이 앱으로 다시 등록]을 눌러 이 앱의 MCP 서버로 바꾸세요.'));
+  $('mcpNotice').hidden = !notes.length;
+  $('mcpNotice').replaceChildren(...notes);
+  $('mcpBadge').hidden = !notes.length;
+  if (stale && state.staleToast !== stale) { state.staleToast = stale; toast(`MCP 서버 ${stale}개가 이전 버전으로 실행 중입니다. [MCP 연결]에서 안내를 확인하세요.`, true); }
+  if (!stale) state.staleToast = 0;
+  //#endregion
   // 「등록됨」은 Claude Code 에 **이 앱의 서버 경로**가 등록되어 있을 때만이다
   const r = p.registeredIn || {};
   const reg = r.claude === 'this';

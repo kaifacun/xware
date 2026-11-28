@@ -76,6 +76,33 @@ fn mcp_registered() -> Value {
     json!({ "claude": match (&registered, &mine) { (Some(r), Some(m)) if r == m => "this", (Some(_), _) => "other", _ => "none" }, "claudePath": registered })
 }
 
+/// 실행 중인 MCP 서버 가운데 **지금 이 앱의 xware-mcp 파일보다 먼저 시작된 것**의 수.
+/// 앱이 업데이트되면 파일은 바뀌지만, AI 클라이언트가 이미 띄워 둔 MCP 서버 프로세스는 이전 버전 그대로 돈다 — 다시 연결해야 새 것이 된다.
+/// `hub`·`call`·`doctor` 로 뜬 것은 세지 않는다(허브는 스스로 바뀌고, 나머지는 곧 끝난다). 알 수 없으면 None
+fn stale_mcp_servers(mcp: &std::path::Path) -> Option<u64> {
+    let built = std::fs::metadata(mcp).ok()?.modified().ok()?;
+    let age = std::time::SystemTime::now().duration_since(built).ok()?.as_secs();
+    let out = Command::new("/bin/ps").args(["-axo", "etime=,command="]).output().ok()?;
+    let name = mcp.file_name()?.to_string_lossy().to_string();
+    let mut stale = 0;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let line = line.trim();
+        let Some((etime, command)) = line.split_once(' ') else { continue };
+        let command = command.trim();
+        // 인자 없이 뜬 것만이 MCP 서버다(표준 입출력으로 말한다)
+        if !command.ends_with(&name) {
+            continue;
+        }
+        // etime: [[dd-]hh:]mm:ss
+        let (days, rest) = etime.split_once('-').map(|(d, r)| (d.parse::<u64>().unwrap_or(0), r)).unwrap_or((0, etime));
+        let secs = rest.split(':').fold(0u64, |acc, p| acc * 60 + p.parse::<u64>().unwrap_or(0)) + days * 86400;
+        if secs > age {
+            stale += 1;
+        }
+    }
+    Some(stale)
+}
+
 #[tauri::command(async)]
 fn preflight() -> Value {
     let mcp = mcp_path();
@@ -87,6 +114,7 @@ fn preflight() -> Value {
         "vmrun": std::path::Path::new(fusion::VMRUN).exists(),
         "firewall": firewall_state(),
         "registeredIn": mcp_registered(),
+        "staleMcpServers": mcp.as_ref().and_then(|p| stale_mcp_servers(p)),
         "claudeCli": claude_cli().is_some(),
         "version": env!("CARGO_PKG_VERSION"),
         "status": status,
