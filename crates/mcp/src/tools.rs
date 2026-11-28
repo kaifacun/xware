@@ -1535,12 +1535,8 @@ fn doctor_linux(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Valu
     }
     let desktop_confirmed = args.get("desktopShowing").and_then(|v| v.as_bool()) == Some(true);
     if !connected && fix {
-        // 우리가 방금 켰고, 자동 시작하는 에이전트가 90초 안에 걸어 오지 않았다 → 로그인 화면에서 멈춰 있다고 본다
-        if cold_started && has_token && cr.guest_pass.is_some() && !desktop_confirmed {
-            let r = login(server, &json!({ "vm": vm.vmx, "waitForAgentMs": 60000, "atSignInScreen": true }));
-            did.push(json!({ "did": "typed the password at the sign-in screen", "ok": r.as_ref().map(|o| o.result["signedIn"] == true).unwrap_or(false), "measured": r.as_ref().map(|o| !o.result["signedIn"].is_null()).unwrap_or(true), "detail": r.as_ref().err().map(|e| e.message.clone()) }));
-            connected = agent_here(server, &vm.vmx);
-        }
+        // ★ 「에이전트가 걸어 오지 않았다」는 로그인 화면이라는 증거가 아니다 — 추정으로 비밀번호를 치지 않는다.
+        //   로그인은 사람이나 모델이 화면을 보고 vm_login(atSignInScreen)으로 한다
         // 사람이 바탕화면이 보인다고 확인해 주었으면 설치한다
         if !connected && desktop_confirmed {
             let r = install(server, &json!({ "vm": vm.vmx, "autostart": true, "desktopShowing": true }));
@@ -1564,6 +1560,23 @@ fn doctor_linux(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Valu
     let info = server.agent_call(&vm.vmx, "info", json!({})).ok();
     let found = info.as_ref().map(|i| format!("Version {} ({}), session {}, screen {}x{}. Input through {}; the screen is captured from this Mac.", i["agentVersion"].as_str().unwrap_or("?"), i["agentArch"].as_str().unwrap_or("?"), i["session"].as_str().unwrap_or("?"), i["screen"]["primary"]["w"], i["screen"]["primary"]["h"], i["input"].as_str().unwrap_or("X11"))).unwrap_or_else(|| "Connected.".into());
     out.push(check("agent", "Guest agent connected", "ok", found));
+    //#region 게스트에서 도는 에이전트가 이 X Ware 가 가진 것과 같은 빌드인가 — 앱을 업데이트해도 게스트의 에이전트는 그대로다
+    let shipped = agent_exe_for(&vm.vmx).ok().and_then(|p| file_fingerprint(&p));
+    let running_build = info.as_ref().and_then(|i| i["build"].as_str().map(|s| s.to_string())).or_else(|| server.hub().and_then(|h| h.info()).ok().and_then(|i| i["agents"].as_array().and_then(|a| a.iter().find(|x| x["vm"].as_str() == Some(store::vm_key(&vm.vmx).as_str())).and_then(|x| x["agentBuild"].as_str().map(|s| s.to_string())))));
+    if let (Some(shipped), Some(running_build)) = (shipped, running_build) {
+        if shipped != running_build {
+            let mut updated = false;
+            if fix {
+                let r = install(server, &json!({ "vm": vm.vmx, "autostart": true }));
+                updated = r.as_ref().map(|o| o.result["connected"] == true).unwrap_or(false);
+                did.push(json!({ "did": "updated the guest agent through a terminal", "ok": updated, "detail": r.as_ref().err().map(|e| format!("{}: {}", e.code, e.message)) }));
+            }
+            if !updated {
+                out.push(with_fix(check("agentbuild", "Guest agent is the shipped build", "warn", "The agent running in the guest is a different build from the one this X Ware ships (X Ware was updated, the guest's agent was not)."), "doctor", &["Call doctor with fix true, or agent_install: X Ware opens a terminal in the guest and types one command (about 25 s; do not use the guest keyboard meanwhile).".into()]));
+            }
+        }
+    }
+    //#endregion
     if host_keys_marker(&vm.vmx).exists() {
         out.push(check("hostkeys", "Outside keyboard", "warn", HOST_KEYS_LOST));
     }

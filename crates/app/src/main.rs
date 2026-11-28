@@ -81,8 +81,12 @@ fn mcp_registered() -> Value {
 /// 앱이 업데이트되면 파일은 바뀌지만, AI 클라이언트가 이미 띄워 둔 MCP 서버 프로세스는 이전 버전 그대로 돈다 — 다시 연결해야 새 것이 된다.
 /// `hub`·`call`·`doctor` 로 뜬 것은 세지 않는다(허브는 스스로 바뀌고, 나머지는 곧 끝난다). 알 수 없으면 None
 fn stale_mcp_servers(mcp: &std::path::Path) -> Option<u64> {
-    let built = std::fs::metadata(mcp).ok()?.modified().ok()?;
-    let age = std::time::SystemTime::now().duration_since(built).ok()?.as_secs();
+    // 「이 Mac 에 놓인 때」를 쓴다(ctime). 실측(2026-11-28): 업데이트로 설치된 파일의 수정 시각은 **빌드한 때**라서,
+    //   빌드 뒤·설치 전에 뜬 이전 서버를 놓친다. ctime 은 설치한 때다
+    use std::os::unix::fs::MetadataExt;
+    let placed = std::fs::metadata(mcp).ok()?.ctime();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    let age = (now - placed).max(0) as u64;
     let out = Command::new("/bin/ps").args(["-axo", "etime=,command="]).output().ok()?;
     let name = mcp.file_name()?.to_string_lossy().to_string();
     let mut stale = 0;
@@ -398,6 +402,10 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                // 창을 닫아 둔 동안에는 화면을 가져오지 않는다(원격 제어·라이브 화면의 반복 요청을 멈춘다)
+                if let Some(w) = window.app_handle().get_webview_window("main") {
+                    let _ = w.eval("window.xwareHidden = true;");
+                }
                 #[cfg(target_os = "macos")]
                 let _ = window.app_handle().set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
@@ -422,6 +430,7 @@ fn show_window(app: &tauri::AppHandle, page: Option<&str>) {
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     if let Some(w) = app.get_webview_window("main") {
+        let _ = w.eval("window.xwareHidden = false;");
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();

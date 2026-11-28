@@ -44,6 +44,8 @@ find crates/agent/src crates/proto/src -newer "$E" -name '*.rs'
   ```
 - 사용자가 "그대로 올려" 라고 하면 `--skip-arm64-build --allow-stale` 로 진행하고, 무엇이 빠지는지(위 `find` 가 낸 파일의 변경 내용)를 보고에 적는다.
 
+Linux 에이전트는 `scripts/bundle-app.sh` 가 매번 새로 빌드한다. `cargo-zigbuild` 와 `rustup target add aarch64-unknown-linux-musl` 이 필요하다(없으면 스크립트가 그 자리에서 멈춘다).
+
 ## 3. 실행
 
 실행 중인 X Ware 앱을 먼저 종료한다(번들을 다시 만들기 때문).

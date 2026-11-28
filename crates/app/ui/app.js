@@ -188,7 +188,8 @@ function vmFacts(v, d) {
   if (drv !== undefined) put('제어 중인 세션', drv ? (typeof drv === 'string' ? drv : drv.session || JSON.stringify(drv)) : '없음');
   put('스냅샷', st.snapshots ? (st.snapshots.length ? `${st.snapshots.length}개` : '없음') : null);
   put('암호화', st.encrypted == null ? null : st.encrypted ? '사용' : '사용 안 함');
-  put('VM 창', st.window == null ? null : st.window ? '표시됨 (VMware Fusion)' : '없음 (백그라운드 실행)');
+  // window 는 「Fusion 앱이 켠 VM」이라는 뜻이다(창을 열 수 있다). 창을 닫으면 Fusion 기본 설정으로는 VM 이 일시 중지된다
+  put('VM 창', st.window == null ? null : st.window ? 'VMware Fusion 창 사용 가능 (창을 닫으면 일시 중지됨)' : '없음 (백그라운드 실행)');
   return el('div', { class: 'facts' }, rows);
 }
 
@@ -217,7 +218,7 @@ let liveBusy = false;
 async function tickLive() {
   const v = currentVm();
   // 에이전트가 없어도 VM 이 켜져 있으면 보인다(호스트 캡처) — 로그인 화면인지 바탕 화면인지 사람이 확인할 수 있어야 한다
-  const on = $('liveToggle').checked && v && state.pre && (isConnected(v) || v.running) && document.querySelector('#page-overview.active') && !state.fixing;
+  const on = !window.xwareHidden && $('liveToggle').checked && v && state.pre && (isConnected(v) || v.running) && document.querySelector('#page-overview.active') && !state.fixing;
   $('liveTag').hidden = !on;
   if (!on || liveBusy) return;
   liveBusy = true;
@@ -253,7 +254,7 @@ function viewNote() {
 }
 async function viewTick() {
   const v = currentVm();
-  if (!viewOn() || !v || !v.running || view.busy || state.fixing) return;
+  if (window.xwareHidden || !viewOn() || !v || !v.running || view.busy || state.fixing) return;
   view.busy = true;
   try {
     const box = $('viewer').getBoundingClientRect();
