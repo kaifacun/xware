@@ -348,6 +348,7 @@ UAC 창(`vmcli` 로 Yes) → 설치 → 크롬이 떠서 「Sign in to Chrome」
 | 창 유무 판별 | `ps` 의 vmware-vmx 인자: Fusion 앱이 켠 것은 `name=VMware Fusion;`, vmrun nogui 는 `name=vmrun;` → `vm_state.window`, 도구 `vm_show_window`(창 없이 돌면 `restart: true` 로 껐다 켠다) | 2026-11-28 확인: restart_required → restart → window true → doctor fix ready |
 | ⚠️ Fusion 창을 닫으면 | **VM 이 일시 중지된다**(Fusion 기본 설정 「When closing a virtual machine: Suspend」, 99초 걸림, 에이전트 끊김). 설정의 다른 선택은 Power off 와 「Confirm before closing」(확인 창에 백그라운드 실행이 있는 것으로 보이나 눌러 보지 않았다) | 2026-11-28 한 번 봄. 이때 `vm_state.window` 는 계속 true 라 틀린다(프로세스 인자는 그대로) → 「창을 닫고 라이브로만 보기」는 Fusion 창으로는 깔끔히 안 된다. 다음 일: X Ware 자체의 조작 가능한 화면(라이브 화면에서 마우스·키보드) |
 | doctor fix 가 부팅을 기다림 | Tools 가 running 이 아니면 최대 90초 기다린다 | 2026-11-28: 창과 함께 켠 직후 doctor fix → 80초에 ready |
+| 앱의 원격 제어 화면 | 앱이 허브에 줄 두 개(화면·입력)를 잡고 게스트 에이전트에 바로 보낸다. 9~14 fps(1408px JPEG, 창 980x760). 합성 이벤트로 잰 것: 클릭, Ctrl+A, Delete, 글자 입력(영문·한글), Enter, 끌어서 선택 — 게스트 메모장 스크린샷으로 확인 | 2026-11-28. 시험 이음새 `XWARE_TEST_SCRIPT`(창이 뜬 뒤 JS 실행, `test_log` 로 기록). 사람이 실제 마우스·키보드로 쓴 것은 아니다. 휠, 오른쪽 클릭, 호스트 화면(로그인 화면)에서의 키보드, 실제 한글 IME 조합은 재지 않았다 |
 | 버전 | 커밋마다 `.githooks/pre-commit` → `scripts/bump-version.sh`(z+1, 99 넘으면 y+1). 배포는 버전을 올리지 않는다. 저장소를 받은 뒤 한 번 `git config core.hooksPath .githooks` | |
 
 시험 이음새: `XWARE_TEST_FORCE_KEYBOARD_INSTALL`(계정이 있어도 키보드로 설치), `XWARE_TEST_NO_GUEST_ACCOUNT`(계정이 없는 구성을 키체인을 건드리지 않고 본다).

@@ -80,6 +80,7 @@ function viewVm(vmx) {
   try { localStorage.setItem(VIEW_KEY, vmx); } catch (e) { /* 저장하지 못해도 state.view 로 동작한다 */ }
   state.doc = state.docs[vmx] || null;
   $('screenImg').hidden = true; $('screenEmpty').hidden = false; $('screenHint').textContent = '';
+  $('viewImg').hidden = true; $('viewEmpty').hidden = false; view.meta = null; $('viewStat').textContent = '';
   renderAll();
 }
 function renderVmTabs() {
@@ -231,6 +232,131 @@ async function tickLive() {
 setInterval(tickLive, 1500);
 //#endregion
 
+//#region 원격 제어 — 앱 안에서 VM 화면을 보고 마우스·키보드로 조작한다. VM 은 창 없이 돌아도 된다
+const view = { busy: false, meta: null, frames: 0, since: 0, down: null, lastMove: 0, wheel: 0, wheelTimer: null, warned: 0 };
+const viewOn = () => !!document.querySelector('#page-screen.active');
+const controlOn = () => $('viewControl').checked;
+const agentView = () => view.meta && view.meta.source === 'agent';
+function viewNote() {
+  const v = currentVm();
+  const m = view.meta;
+  $('viewControlText').textContent = controlOn() ? '제어 중' : '보기 전용';
+  $('viewer').classList.toggle('control', controlOn());
+  $('viewHint').textContent = !v ? '' : !m ? '' : m.source === 'host'
+    ? '게스트 에이전트가 볼 수 없는 화면(로그인·잠금·UAC)이거나 에이전트가 연결되지 않았습니다. 호스트에서 캡처한 화면이며, 이 상태에서는 키보드 입력만 보낼 수 있습니다.'
+    : controlOn() ? '화면을 클릭하면 키보드 입력도 가상 머신으로 전달됩니다. ⌘ 키는 Ctrl로 전달됩니다. 제어 중에는 AI 세션의 조작이 잠시 대기합니다.' : '제어를 켜면 마우스와 키보드로 직접 조작할 수 있습니다.';
+}
+async function viewTick() {
+  const v = currentVm();
+  if (!viewOn() || !v || !v.running || view.busy || state.fixing) return;
+  view.busy = true;
+  try {
+    const box = $('viewer').getBoundingClientRect();
+    const r = await invoke('viewer_frame', { vm: v.vmx, maxWidth: Math.round(Math.min(2560, box.width * (window.devicePixelRatio || 1))), quality: 72 });
+    if (r && r.data) {
+      $('viewImg').src = `data:${r.mime};base64,${r.data}`;
+      $('viewImg').hidden = false; $('viewEmpty').hidden = true;
+      view.meta = r;
+      view.frames += 1;
+      const now = performance.now();
+      if (now - view.since > 1000) { $('viewStat').textContent = `${r.source === 'agent' ? '게스트 에이전트' : '호스트 캡처'} · ${Math.round(view.frames * 1000 / (now - view.since))} fps`; view.frames = 0; view.since = now; }
+    } else { $('viewImg').hidden = true; $('viewEmpty').hidden = false; $('viewEmpty').textContent = (r && r.message) || '화면을 가져오지 못했습니다.'; view.meta = null; $('viewStat').textContent = ''; }
+    viewNote();
+  } catch (e) { /* 다음 주기에 다시 시도 */ }
+  view.busy = false;
+}
+// 에이전트 화면은 끝나는 대로 다음 장을, 호스트 캡처는 느리므로(약 0.7초) 천천히
+setInterval(() => { if (!view.meta || view.meta.source === 'agent' || performance.now() - (view.hostAt || 0) > 1200) { view.hostAt = performance.now(); viewTick(); } }, 70);
+/** 화면 위의 점 → 게스트 화면 좌표. 그림 밖이면 null */
+function guestPoint(e) {
+  const m = view.meta; if (!m || !m.region) return null;
+  const b = $('viewImg').getBoundingClientRect();
+  const fx = (e.clientX - b.left) / b.width; const fy = (e.clientY - b.top) / b.height;
+  if (fx < 0 || fy < 0 || fx > 1 || fy > 1) return null;
+  return { x: Math.round(m.region.x + fx * m.region.w), y: Math.round(m.region.y + fy * m.region.h) };
+}
+async function viewSend(op, args) {
+  const v = currentVm(); if (!v) return null;
+  const r = await invoke('viewer_input', { vm: v.vmx, op, args });
+  if (r && r.error && performance.now() - view.warned > 4000) {
+    view.warned = performance.now();
+    toast(r.error === 'desktop_busy' ? `다른 세션이 가상 머신을 제어하고 있습니다. ${r.message || ''}` : `입력을 보내지 못했습니다: ${r.message || r.error}`, true);
+  }
+  return r;
+}
+const mods = (e) => [e.ctrlKey || e.metaKey ? 'ctrl' : null, e.altKey ? 'alt' : null, e.shiftKey ? 'shift' : null].filter(Boolean);
+const BUTTONS = ['left', 'middle', 'right'];
+$('viewer').addEventListener('mousedown', (e) => {
+  if (!controlOn()) return;
+  e.preventDefault();
+  $('viewKeys').focus({ preventScroll: true });
+  const p = agentView() ? guestPoint(e) : null;
+  view.down = p ? { ...p, button: BUTTONS[e.button] || 'left', cx: e.clientX, cy: e.clientY } : null;
+});
+window.addEventListener('mouseup', (e) => {
+  const d = view.down; view.down = null;
+  if (!d || !controlOn()) return;
+  const p = guestPoint(e) || d;
+  const m = mods(e).filter((k) => k !== 'shift' || e.shiftKey);
+  // 거의 움직이지 않았으면 클릭, 움직였으면 끌기. 끌기는 뗄 때 한 번에 보낸다(누름과 뗌을 따로 보내지 않는다 — 버튼이 눌린 채 남지 않게)
+  if (Math.hypot(e.clientX - d.cx, e.clientY - d.cy) < 5) viewSend('click', { x: d.x, y: d.y, button: d.button, modifiers: m });
+  else viewSend('drag', { x: d.x, y: d.y, toX: p.x, toY: p.y, button: d.button, modifiers: m, steps: 16 });
+});
+$('viewer').addEventListener('contextmenu', (e) => { if (controlOn()) e.preventDefault(); });
+$('viewer').addEventListener('mousemove', (e) => {
+  if (!controlOn() || !agentView() || view.down) return;
+  const now = performance.now(); if (now - view.lastMove < 60) return;
+  const p = guestPoint(e); if (!p) return;
+  view.lastMove = now;
+  invoke('viewer_input', { vm: currentVm().vmx, op: 'move', args: p }).catch(() => {});
+});
+$('viewer').addEventListener('wheel', (e) => {
+  if (!controlOn() || !agentView()) return;
+  e.preventDefault();
+  const p = guestPoint(e); if (!p) return;
+  view.wheel += e.deltaY;
+  if (view.wheelTimer) return;
+  view.wheelTimer = setTimeout(() => {
+    view.wheelTimer = null;
+    const dy = Math.max(-20, Math.min(20, Math.round(view.wheel / 60)));
+    view.wheel = 0;
+    if (dy) viewSend('scroll', { x: p.x, y: p.y, dy });
+  }, 80);
+}, { passive: false });
+//#region 키보드 — 보이지 않는 입력란이 받는다. 글자는 조합이 끝난 뒤(한글 포함) 보내고, 기능 키와 단축키는 바로 보낸다
+const KEY_NAMES = { Enter: 'enter', Tab: 'tab', Escape: 'escape', Backspace: 'backspace', Delete: 'delete', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown', Insert: 'insert' };
+const keyName = (e) => KEY_NAMES[e.key] || (/^F\d{1,2}$/.test(e.key) ? e.key.toLowerCase() : null);
+function sendKey(key, m) {
+  if (agentView()) return viewSend('key', { key, modifiers: m });
+  return viewSend('host_key', { combo: [...m, key].join('+') });
+}
+$('viewKeys').addEventListener('keydown', (e) => {
+  if (!controlOn() || e.isComposing) return;
+  const name = keyName(e);
+  const m = mods(e);
+  if (name) { e.preventDefault(); sendKey(name, m); return; }
+  // 단축키(Ctrl·⌘·Alt 와 글자): 글자가 아니라 키로 보낸다. e.code 를 쓴다 — macOS 의 Option+글자는 다른 문자가 된다
+  if ((e.ctrlKey || e.metaKey || e.altKey) && /^(Key[A-Z]|Digit\d)$/.test(e.code)) { e.preventDefault(); sendKey(e.code.replace(/^Key|^Digit/, '').toLowerCase(), m); }
+});
+function flushText() {
+  const t = $('viewKeys').value; if (!t) return;
+  $('viewKeys').value = '';
+  if (controlOn()) viewSend(agentView() ? 'type' : 'host_type', { text: t });
+}
+$('viewKeys').addEventListener('input', (e) => { if (!e.isComposing) flushText(); });
+$('viewKeys').addEventListener('compositionend', () => setTimeout(flushText, 0));
+//#endregion
+$('viewControl').addEventListener('change', () => {
+  viewNote();
+  if (controlOn()) $('viewKeys').focus({ preventScroll: true });
+  else if (currentVm()) invoke('viewer_input', { vm: currentVm().vmx, op: 'release', args: {} }).catch(() => {});
+});
+$('viewWin').addEventListener('click', () => { if (agentView()) viewSend('key', { key: 'win', modifiers: [] }); else toast('이 화면에서는 Win 키를 보낼 수 없습니다.', true); });
+// Ctrl+Alt+Delete 는 Windows 가 게스트 안의 프로그램에게 허락하지 않는다 — 호스트 키보드로 보낸다
+$('viewCad').addEventListener('click', () => viewSend('host_key', { combo: 'ctrl+alt+delete' }));
+$('viewFusion').addEventListener('click', (e) => { const v = currentVm(); if (v) vmAction('window_front', e.currentTarget, v.vmx); });
+//#endregion
+
 //#region 진단
 function renderDoctor() {
   const box = $('doctorList');
@@ -294,7 +420,7 @@ async function vmAction(action, button, vmx) {
   if (!v) return;
   const r = await busy(button, () => invoke('act', { action, vm: v }));
   const err = errorOf(r);
-  const okText = { start: '가상 머신을 시작했습니다.', suspend: '가상 머신을 일시 중지했습니다.', install: '게스트 에이전트를 설치했습니다.', login: r && r.signedIn ? 'Windows에 로그인했습니다.' : '로그인하지 못했습니다. 화면을 확인하세요.', release: '제어를 해제했습니다.', start_headless: '가상 머신을 창 없이 시작했습니다.', stop: '가상 머신을 종료했습니다.', show_window: r && r.restarted ? '창과 함께 다시 시작했습니다. 부팅 후 로그인 화면에서 멈춥니다.' : 'VM 창을 열었습니다.', snapshot: r && r.created ? `스냅샷 “${r.name}”을 만들었습니다.` : '스냅샷을 만들지 못했습니다.' }[action];
+  const okText = { start: '가상 머신을 시작했습니다.', suspend: '가상 머신을 일시 중지했습니다.', install: '게스트 에이전트를 설치했습니다.', login: r && r.signedIn ? 'Windows에 로그인했습니다.' : '로그인하지 못했습니다. 화면을 확인하세요.', release: '제어를 해제했습니다.', start_headless: '가상 머신을 창 없이 시작했습니다.', stop: '가상 머신을 종료했습니다.', window_front: 'VM 창을 열었습니다.', show_window: r && r.restarted ? '창과 함께 다시 시작했습니다. 부팅 후 로그인 화면에서 멈춥니다.' : 'VM 창을 열었습니다.', snapshot: r && r.created ? `스냅샷 “${r.name}”을 만들었습니다.` : '스냅샷을 만들지 못했습니다.' }[action];
   toast(err || okText, !!err || (action === 'login' && !r.signedIn));
   refresh();
 }

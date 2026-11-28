@@ -192,6 +192,8 @@ fn act(action: String, vm: String) -> Value {
         "start_headless" => call_tool("vm_start", &json!({ "vm": vm, "gui": false }), None),
         // 창 표시: 꺼져 있으면 창과 함께 켜고, 창이 있으면 앞으로, 창 없이 돌면 (사용자가 버튼을 두 번 눌러 확인했으므로) 껐다 켠다
         "show_window" => call_tool("vm_show_window", &json!({ "vm": vm, "restart": true }), None),
+        // 창이 있으면 앞으로 가져오기만 한다. 창 없이 도는 VM 이면 다시 시작하지 않고 그 사실을 알린다
+        "window_front" => call_tool("vm_show_window", &json!({ "vm": vm }), None),
         "stop" => call_tool("vm_stop", &a, None),
         "suspend" => call_tool("vm_suspend", &a, None),
         "install" => call_tool("agent_install", &json!({ "vm": vm, "autostart": true }), None),
@@ -226,6 +228,80 @@ fn save_credentials(vm: Option<String>, user: String, pass: String, pin: String,
     let c = creds::read(vm.as_deref());
     json!({ "saved": saved, "guest": c.guest_source, "pin": c.pin_source, "encryption": c.encryption_source })
 }
+
+//#region 원격 제어 화면 — 앱 안에서 VM 을 직접 보고 조작한다
+// 도구를 프로세스로 부르면(call_tool) 한 번에 수십 ms 가 든다. 화면과 입력은 허브에 줄을 하나씩 잡아 두고 바로 보낸다.
+// 화면용과 입력용을 나눈다 — 화면을 받는 동안에도 입력이 기다리지 않게.
+static VIEW_HUB: std::sync::Mutex<Option<xware_host::agent::Hub>> = std::sync::Mutex::new(None);
+static INPUT_HUB: std::sync::Mutex<Option<xware_host::agent::Hub>> = std::sync::Mutex::new(None);
+const VIEW_SESSION: &str = "xware-app";
+
+fn hub_call(slot: &std::sync::Mutex<Option<xware_host::agent::Hub>>, vm: &str, op: &str, args: Value) -> Value {
+    let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.is_none() {
+        match xware_host::agent::Hub::connect() {
+            Ok(h) => *guard = Some(h),
+            Err(e) => return json!({ "error": e.code, "message": e.message }),
+        }
+    }
+    match guard.as_mut().unwrap().call(vm, VIEW_SESSION, op, args) {
+        Ok(v) => v,
+        Err(e) => {
+            // 줄이 죽었으면 버린다 — 다음 호출이 새로 건다. 입력은 되풀이하지 않는다(들어갔는지 모르는 입력을 다시 보내지 않는다)
+            if e.code == "hub_connection_lost" {
+                *guard = None;
+            }
+            json!({ "error": e.code, "message": e.message })
+        }
+    }
+}
+
+/// 시험 이음새의 기록: XWARE_TEST_SCRIPT 옆의 `<경로>.log` 에 한 줄 적는다. 환경 변수가 없으면 아무 일도 하지 않는다
+#[tauri::command]
+fn test_log(text: String) {
+    use std::io::Write;
+    if let Ok(path) = std::env::var("XWARE_TEST_SCRIPT") {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{path}.log")) {
+            let _ = writeln!(f, "{text}");
+        }
+    }
+}
+
+/// 화면 한 장. 게스트 에이전트가 붙어 있으면 그쪽에서(빠르다), 없거나 못 보면 호스트에서 찍는다(느리다, 보기·키보드만)
+#[tauri::command(async)]
+fn viewer_frame(vm: String, max_width: u32, quality: u8) -> Value {
+    let r = hub_call(&VIEW_HUB, &vm, "screenshot", json!({ "maxWidth": max_width.clamp(320, 3840), "quality": quality.clamp(30, 95) }));
+    if r.get("error").is_none() {
+        return json!({ "source": "agent", "mime": "image/jpeg", "data": r["data"], "region": r["region"], "image": r["image"] });
+    }
+    let agent_error = r["error"].clone();
+    let path = std::env::temp_dir().join(format!("xware-view-{}.png", std::process::id()));
+    let h = call_tool("vm_screenshot", &json!({ "vm": vm }), Some(&path));
+    if h.get("error").is_some() {
+        return json!({ "error": agent_error, "message": r["message"], "hostError": h["error"] });
+    }
+    let bytes = std::fs::read(&path).unwrap_or_default();
+    let _ = std::fs::remove_file(&path);
+    json!({ "source": "host", "agentError": agent_error, "mime": if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png" } else { "image/jpeg" }, "data": b64(&bytes), "image": h["image"], "region": { "x": 0, "y": 0, "w": h["screen"]["w"], "h": h["screen"]["h"] } })
+}
+
+/// 입력 하나. 여기 적힌 것만 보낼 수 있다. 화면이 가라앉기를 기다리지 않는다(settleMs 0) — 사람이 화면을 보고 있다
+#[tauri::command(async)]
+fn viewer_input(vm: String, op: String, mut args: Value) -> Value {
+    match op.as_str() {
+        "move" => hub_call(&INPUT_HUB, &vm, "move", args),
+        "click" | "scroll" | "drag" | "type" | "key" => {
+            args["settleMs"] = 0.into();
+            hub_call(&INPUT_HUB, &vm, &op, args)
+        }
+        // 게스트 에이전트가 볼 수 없는 화면(로그인·잠금·UAC)에서는 호스트 키보드로 보낸다. 마우스는 없다
+        "host_type" => call_tool("vm_type", &json!({ "vm": vm, "text": args["text"] }), None),
+        "host_key" => call_tool("vm_key", &json!({ "vm": vm, "keys": [args["combo"]] }), None),
+        "release" => hub_call(&INPUT_HUB, &vm, "release", json!({})),
+        other => json!({ "error": "unknown_op", "message": other }),
+    }
+}
+//#endregion
 
 fn b64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -268,9 +344,20 @@ fn main() {
     // 지난 업데이트가 남긴 옛 번들을 치운다(새 앱이 뜬 뒤에야 지운다 — 뜨지 못했으면 옛 것이 남아 있다)
     update::cleanup_backup();
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![update_check, update_install, preflight, doctor, register_claude, vm_detail, screen, act, save_credentials, tray_status])
+        .invoke_handler(tauri::generate_handler![test_log, viewer_frame, viewer_input, update_check, update_install, preflight, doctor, register_claude, vm_detail, screen, act, save_credentials, tray_status])
         .setup(|app| {
             tray_setup(app.handle())?;
+            //#region 시험 이음새: XWARE_TEST_SCRIPT 가 가리키는 JS 를 창이 뜬 뒤 실행한다(마우스 없이 화면 동작을 재려는 것). 결과는 test_log 로 적는다
+            if let Ok(path) = std::env::var("XWARE_TEST_SCRIPT") {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(6));
+                    if let (Some(w), Ok(js)) = (handle.get_webview_window("main"), std::fs::read_to_string(&path)) {
+                        let _ = w.eval(js);
+                    }
+                });
+            }
+            //#endregion
             Ok(())
         })
         // 닫기 버튼은 창만 숨긴다 — 앱은 메뉴 막대에서 계속 실행된다

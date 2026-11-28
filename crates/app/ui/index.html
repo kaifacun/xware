@@ -13,6 +13,7 @@
     <nav id="nav">
       <button data-page="overview" class="active"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/></svg>개요</button>
       <button data-page="doctor"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3 8-8 9-5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>진단<span class="badge" id="navBadge" hidden></span></button>
+      <button data-page="screen"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M10 9l5 3-3 1-1 3z"/><path d="M8 21h8"/></svg>원격 제어</button>
       <button data-page="vms"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/></svg>가상 머신</button>
       <button data-page="connect"><svg viewBox="0 0 24 24"><path d="M9 7H7a5 5 0 000 10h2"/><path d="M15 7h2a5 5 0 010 10h-2"/><path d="M8 12h8"/></svg>MCP 연결</button>
       <button data-page="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h2"/><path d="M10 17h10"/><circle cx="8" cy="17" r="2"/></svg>설정</button>
@@ -43,6 +44,21 @@
           <div id="overviewVm"><div class="skeleton" style="height:180px"></div></div>
         </div>
       </div>
+    </section>
+
+    <section class="page" id="page-screen">
+      <div class="page-head"><div><h1>원격 제어</h1><p>가상 머신 화면을 보면서 마우스와 키보드로 직접 조작합니다. VM 창을 열지 않아도 됩니다.</p></div></div>
+      <div class="vm-tabs" hidden></div>
+      <div class="viewer-bar">
+        <label class="switch" title="제어 켜기/끄기"><input type="checkbox" id="viewControl"><span></span></label><b id="viewControlText">보기 전용</b>
+        <span class="muted" id="viewStat"></span>
+        <div class="spacer"></div>
+        <button class="btn small" id="viewWin" title="Windows 키">Win</button>
+        <button class="btn small" id="viewCad" title="Ctrl+Alt+Delete 보내기">Ctrl+Alt+Del</button>
+        <button class="btn small" id="viewFusion">VMware Fusion 창 열기</button>
+      </div>
+      <div class="viewer" id="viewer"><div class="screen-empty" id="viewEmpty">가상 머신이 실행 중이면 화면이 표시됩니다.</div><img id="viewImg" alt="" hidden draggable="false"><textarea id="viewKeys" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="가상 머신 키보드 입력"></textarea></div>
+      <div class="hint" id="viewHint"></div>
     </section>
 
     <section class="page" id="page-doctor">
