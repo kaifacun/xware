@@ -844,8 +844,20 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
                 //   (갈아도 여전히 말하지 못하면 고칠 때마다 다시 넣게 된다 — 실제로 그랬다)
                 let installed_now = did.iter().any(|d| d["did"].as_str().map(|s| s.contains("guest agent")).unwrap_or(false));
                 if running_build.is_none() {
-                    if !installed_now {
-                        out.push(with_fix(check("agentbuild", "Guest agent up to date", "warn", format!("The agent running in the guest ({arch}) does not report which build it is, so it cannot be compared with the one this X Ware ships. It works; call agent_install once if you want to be sure it is the shipped one.")), "agent", &["Optional: call agent_install with autostart true.".into()]));
+                    // 제 빌드를 말하지 못하는 옛 에이전트: 우리가 가진 것을 **한 번** 넣어 본다. 그 빌드를 이미 넣었는데도 말하지 못하면
+                    //   (가진 것 자체가 옛 빌드다) 다시 넣지 않는다 — 고칠 때마다 되풀이하지 않게 VM 폴더에 적어 둔다
+                    let marker = store::vm_dir(&vm.vmx).join("agent-installed-build");
+                    let tried = std::fs::read_to_string(&marker).map(|m| m.trim() == ours).unwrap_or(false);
+                    if fix && !installed_now && !tried {
+                        let r = install(server, &json!({ "vm": vm.vmx, "autostart": true }));
+                        let _ = store::write_private(&marker, &ours);
+                        did.push(json!({ "did": "updated the guest agent to the build that ships with this X Ware", "ok": r.as_ref().map(|o| o.result["connected"] == true).unwrap_or(false), "detail": r.as_ref().err().map(|e| format!("{}: {}", e.code, e.message)) }));
+                    } else if !installed_now {
+                        let mut c = with_fix(check("agentbuild", "Guest agent up to date", "warn", format!("The agent running in the guest ({arch}) does not report which build it is, so it cannot be compared with the one this X Ware ships. It works; call agent_install once if you want to be sure it is the shipped one.")), "agent", &["Optional: call agent_install with autostart true.".into()]);
+                        if !tried {
+                            c["fix"] = json!({ "by": "doctor", "steps": ["Call doctor with fix true: it installs the agent that ships with this X Ware."] });
+                        }
+                        out.push(c);
                     }
                 } else if running_build.as_deref() != Some(ours.as_str()) && !installed_now {
                     if fix {
