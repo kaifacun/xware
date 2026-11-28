@@ -185,7 +185,7 @@ const TOOLS: &[Tool] = &[
     //#region 호스트
     Tool { name: "host_status", title: "Host status", description: "Report what is on this Mac: whether VMware Fusion is installed and its version, the vmrun version, every virtual machine in the Fusion library (path, name, vmKey, whether its file is present, whether it is running, whether an agent token exists for it), hub (the long-lived X Ware process on this Mac that guest agents call in to, with the agents connected to it right now, each naming its vm by vmKey) and where guest credentials come from (env, env_file, keychain or none; never the values). A value that could not be measured is null and comes with a field saying why; null does not mean no.", schema: || json!({ "type": "object", "properties": {}, "additionalProperties": false }) },
     Tool { name: "vm_state", title: "VM state", description: "Report one virtual machine: power (running, suspended or off; vmrun itself reports a suspended VM as not running, so X Ware reads the difference from the .vmx), whether it is encrypted, its snapshot names, network type and, when it runs, the VMware Tools state. guestIp true also asks for the guest IP address, which is slow (measured 17 s). Anything that could not be measured is null with a matching ...Unknown field.", schema: || schema(json!({ "guestIp": { "type": "boolean", "default": false } }), &[]) },
-    Tool { name: "vm_start", title: "Start VM", description: "Power on or resume a virtual machine and wait for vmrun to return. alreadyRunning true means nothing was sent. Returning does not mean Windows has booted, that anyone is logged in or that the agent is up: desktop_info answers once it is. How long a boot or a resume takes has not been measured.", schema: || schema(json!({ "gui": { "type": "boolean", "default": true, "description": "true shows the VM window in Fusion; false runs it headless." } }), &[]) },
+    Tool { name: "vm_start", title: "Start VM", description: "Power on or resume a virtual machine and wait for vmrun to return. alreadyRunning true means nothing was sent. Returning does not mean Windows has booted, that anyone is logged in or that the agent is up: desktop_info answers once it is. How long a boot or a resume takes has not been measured.", schema: || schema(json!({ "gui": { "type": "boolean", "default": true, "description": "true starts it with a window (through the VMware Fusion app when vmrun refuses); false runs it headless. The result's window field says which happened." } }), &[]) },
     Tool { name: "vm_stop", title: "Stop VM", description: "Shut a virtual machine down. mode is passed to vmrun as is: soft is its guest shutdown and hard is its power-off. X Ware has run neither yet, so how each treats unsaved work in the guest is not measured. Recorded before it is sent. Prefer vm_suspend when you only want it out of the way.", schema: || schema(json!({ "mode": { "type": "string", "enum": ["soft", "hard"], "default": "soft" } }), &[]) },
     Tool { name: "vm_suspend", title: "Suspend VM", description: "CAUTION, measured: after a suspended VM is resumed, the outside keyboard (vm_key, vm_type, vm_login) no longer reaches the guest until the guest is restarted, so a UAC prompt or a locked screen cannot be handled after a resume. Prefer leaving the VM running. Suspend a virtual machine to disk; vm_start resumes it where it was. Measured once: 28 s for a 4 GB guest. X Ware has not sent this itself yet.", schema: || schema(json!({}), &[]) },
     Tool { name: "vm_screenshot", title: "Screenshot from outside the VM", description: "Capture the VM's display from the host, without the agent (about 1 s). It shows what the agent cannot see: a UAC prompt on the secure desktop, the lock screen, the sign-in screen, a boot screen. Use the desktop screenshot tool for normal work (it is ten times faster); it falls back to this picture by itself when the agent cannot capture.", schema: || schema(json!({ "maxWidth": { "type": "integer", "minimum": 320, "maximum": 4096, "default": 1280 } }), &[]) },
@@ -791,8 +791,9 @@ fn host_keys_note(vmx: &str, otherwise: &str) -> Value {
 
 //#region 켜기
 /// VM 을 켠다. 실측(2026-11-27): 이 Mac 에서 `start … gui` 는 (Fusion 앱이 꺼져 있든 켜져 있든) "The operation is not supported" 로
-/// 곧바로 거절되고, `nogui` 는 VM 을 켜지만 **vmrun 자신은 돌아오지 않는다**(200초 넘게). 그래서 창 있는 켜기가
-/// 거절되면 창 없이 켜고, vmrun 이 끝나기를 기다리지 않고 「도는가」를 재어서 답한다
+/// 곧바로 거절되고, `nogui` 는 VM 을 켜지만 **vmrun 자신은 돌아오지 않는다**(200초 넘게).
+/// 실측(2026-11-28): 꺼진 VM 을 Fusion 앱으로 열면(`open -a`) 5초 안에 창과 함께 켜진다(Fusion 이 떠 있을 때. 꺼져 있을 때는 재지 않았다).
+/// 그래서 창 있는 켜기가 거절되면 Fusion 앱으로 열고, 그래도 안 켜지면 창 없이 켠다. vmrun 이 끝나기를 기다리지 않고 「도는가」를 재어서 답한다
 fn start_vm(vmx: &str, gui: bool) -> Res<Output> {
     let started = std::time::Instant::now();
     if fusion::is_suspended(vmx) {
@@ -801,31 +802,36 @@ fn start_vm(vmx: &str, gui: bool) -> Res<Output> {
         let _ = std::fs::remove_file(host_keys_marker(vmx));
     }
     let resumed = host_keys_marker(vmx).exists();
-    let mut headless = !gui;
+    let warning = || if resumed { Value::from(HOST_KEYS_LOST) } else { Value::Null };
+    let wait_running = |tries: u32| (0..tries).any(|_| {
+        std::thread::sleep(Duration::from_millis(500));
+        fusion::is_running(vmx).unwrap_or(false)
+    });
+    let mut refused = false;
     if gui {
         match fusion::vmrun(&["start", vmx, "gui"], false, Duration::from_secs(180)) {
-            Ok(_) => return plain(json!({ "started": true, "running": fusion::is_running(vmx).ok(), "window": true, "resumedFromSuspend": resumed, "warning": if resumed { Value::from(HOST_KEYS_LOST) } else { Value::Null }, "elapsedMs": started.elapsed().as_millis() as u64 })),
-            Err(e) if e.message.to_lowercase().contains("not supported") => headless = true,
+            Ok(_) => return plain(json!({ "started": true, "running": fusion::is_running(vmx).ok(), "window": true, "startedBy": "vmrun", "resumedFromSuspend": resumed, "warning": warning(), "elapsedMs": started.elapsed().as_millis() as u64 })),
+            Err(e) if e.message.to_lowercase().contains("not supported") => refused = true,
             Err(e) => return Err(e),
         }
+        //#region vmrun 이 거절하면 Fusion 앱으로 연다
+        // `-g`: 사람이 쓰던 앱에서 초점을 빼앗지 않는다. 창은 뒤에 생긴다
+        let opened = std::process::Command::new("/usr/bin/open").args(["-g", "-a", fusion::FUSION_APP, vmx]).status().map(|s| s.success()).unwrap_or(false);
+        if opened && wait_running(60) {
+            return plain(json!({ "started": true, "running": true, "window": true, "startedBy": "fusion app", "resumedFromSuspend": resumed, "warning": warning(), "elapsedMs": started.elapsed().as_millis() as u64,
+                "note": "Started by opening it in the VMware Fusion app, which shows it in a window (measured; X Ware does not check the window itself). The guest is booting now: after a boot it stops at the sign-in screen, so call vm_login next." }));
+        }
+        //#endregion
     }
     let path = vmx.to_string();
     std::thread::spawn(move || {
         let _ = fusion::vmrun(&["start", &path, "nogui"], false, Duration::from_secs(600));
     });
-    let mut running = false;
-    for _ in 0..120 {
-        std::thread::sleep(Duration::from_millis(500));
-        if fusion::is_running(vmx).unwrap_or(false) {
-            running = true;
-            break;
-        }
-    }
-    if !running {
+    if !wait_running(120) {
         return Err(Fail::new("vm_start_failed", "The virtual machine did not come up within 60 s. Open VMware Fusion and start it there to see what it says (a missing disk, a prompt that needs an answer)."));
     }
-    plain(json!({ "started": true, "running": true, "window": !headless, "resumedFromSuspend": resumed, "warning": if resumed { Value::from(HOST_KEYS_LOST) } else { Value::Null }, "elapsedMs": started.elapsed().as_millis() as u64,
-        "note": if headless { Value::from("Started without a window, because vmrun refused to start it with one (\"The operation is not supported\"; measured with the Fusion app both closed and open, cause unknown). The VM works the same. The guest is booting now: after a boot it stops at the sign-in screen, so call vm_login next.") } else { Value::Null } }))
+    plain(json!({ "started": true, "running": true, "window": false, "startedBy": "vmrun", "resumedFromSuspend": resumed, "warning": warning(), "elapsedMs": started.elapsed().as_millis() as u64,
+        "note": if refused { Value::from("Started without a window: vmrun refused to start it with one (\"The operation is not supported\") and opening it in the VMware Fusion app did not power it on within 30 s (Fusion may be showing a prompt). The VM works the same. The guest is booting now: after a boot it stops at the sign-in screen, so call vm_login next.") } else { Value::Null } }))
 }
 //#endregion
 
