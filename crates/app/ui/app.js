@@ -160,17 +160,18 @@ function renderOverviewVm() {
 let liveBusy = false;
 async function tickLive() {
   const v = currentVm();
-  const on = $('liveToggle').checked && v && state.pre && isConnected(v) && document.querySelector('#page-overview.active') && !state.fixing;
+  // 에이전트가 없어도 VM 이 켜져 있으면 보인다(호스트 캡처) — 로그인 화면인지 바탕 화면인지 사람이 확인할 수 있어야 한다
+  const on = $('liveToggle').checked && v && state.pre && (isConnected(v) || v.running) && document.querySelector('#page-overview.active') && !state.fixing;
   $('liveTag').hidden = !on;
   if (!on || liveBusy) return;
   liveBusy = true;
   try {
     const r = await invoke('screen', { vm: v.vmx });
     if (r.data) {
-      $('screenImg').src = `data:image/jpeg;base64,${r.data}`;
+      $('screenImg').src = `data:${r.mime || 'image/jpeg'};base64,${r.data}`;
       $('screenImg').hidden = false;
       $('screenEmpty').hidden = true;
-      $('screenHint').textContent = r.source ? '에이전트가 볼 수 없는 화면(UAC·잠금 화면)이라 호스트에서 캡처했습니다.' : '';
+      $('screenHint').textContent = !r.source ? '' : r.agentError === 'agent_not_connected' ? '게스트 에이전트가 연결되지 않아 호스트에서 캡처한 화면입니다.' : '에이전트가 볼 수 없는 화면(UAC·잠금 화면)이라 호스트에서 캡처했습니다.';
     }
   } catch (e) { /* 다음 주기에 다시 시도 */ }
   liveBusy = false;
@@ -187,7 +188,7 @@ function renderDoctor() {
   if (err) { box.replaceChildren(el('div', { class: 'check fail' }, el('div', { class: 'ico', html: ICON.fail }), el('div', {}, el('div', { class: 'check-title' }, '점검을 실행할 수 없습니다'), el('div', { class: 'check-found' }, err)))); return; }
   box.replaceChildren(...(d.checks || []).map((c) => {
     const meta = CHECKS[c.id] || { title: c.title };
-    const text = c.status === 'skipped' ? '앞 단계를 먼저 해결해야 합니다.' : (c.status === 'fail' && failText(c, meta)) || meta[c.status] || c.found;
+    const text = c.status === 'skipped' ? '앞 단계를 먼저 해결해야 합니다.' : (c.status === 'fail' && failText(c, meta)) || (c.id === 'agentbuild' && c.fix && c.fix.by !== 'doctor' && '게스트의 에이전트가 빌드 정보를 보고하지 않는 이전 버전이라 비교할 수 없습니다. 사용에는 문제가 없습니다.') || meta[c.status] || c.found;
     const body = el('div', {}, el('div', { class: 'check-title' }, meta.title || c.title), el('div', { class: 'check-found' }, text));
     const auto = c.fix && c.fix.by === 'doctor';
     const need = c.id === 'credentials' ? missingCreds(c) : [];

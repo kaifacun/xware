@@ -735,7 +735,14 @@ fn doctor_pass(server: &mut Server, args: &Value, fix: bool, did: &mut Vec<Value
             let running = server.hub().and_then(|h| h.info()).ok().and_then(|i| i["agents"].as_array().and_then(|a| a.iter().find(|x| x["vm"] == store::vm_key(&vm.vmx).as_str()).map(|x| (x["agentBuild"].as_str().map(|s| s.to_string()), x["arch"].as_str().unwrap_or("").to_string()))));
             let ours = agent_exe_for(&vm.vmx).ok().and_then(|p| file_fingerprint(&p));
             if let (Some((running_build, arch)), Some(ours)) = (running, ours) {
-                if running_build.as_deref() != Some(ours.as_str()) {
+                // 한 번의 점검에서 두 번 넣지 않는다. 그리고 제 빌드를 말하지 못하는 옛 에이전트는 견줄 수 없으니 스스로 갈지 않는다
+                //   (갈아도 여전히 말하지 못하면 고칠 때마다 다시 넣게 된다 — 실제로 그랬다)
+                let installed_now = did.iter().any(|d| d["did"].as_str().map(|s| s.contains("guest agent")).unwrap_or(false));
+                if running_build.is_none() {
+                    if !installed_now {
+                        out.push(with_fix(check("agentbuild", "Guest agent up to date", "warn", format!("The agent running in the guest ({arch}) does not report which build it is, so it cannot be compared with the one this X Ware ships. It works; call agent_install once if you want to be sure it is the shipped one.")), "agent", &["Optional: call agent_install with autostart true.".into()]));
+                    }
+                } else if running_build.as_deref() != Some(ours.as_str()) && !installed_now {
                     if fix {
                         let r = install(server, &json!({ "vm": vm.vmx, "autostart": true }));
                         did.push(json!({ "did": "updated the guest agent to the build that ships with this X Ware", "ok": r.as_ref().map(|o| o.result["connected"] == true).unwrap_or(false), "detail": r.as_ref().err().map(|e| format!("{}: {}", e.code, e.message)) }));
@@ -1127,11 +1134,12 @@ fn install(server: &mut Server, args: &Value) -> Res<Output> {
         if host_keys_marker(&vm.vmx).exists() {
             return Err(Fail::new("host_keys_lost", format!("{HOST_KEYS_LOST} Nothing was typed.")));
         }
-        let stopped = server.agent_call(&vm.vmx, "shutdown", json!({})).is_ok();
-        steps.borrow_mut().push(json!({ "step": "stop running agent", "wasRunning": stopped }));
+        // ★ 도는 에이전트를 미리 내리지 않는다 — 치는 것이 빗나가면(입력기, 초점) 에이전트만 잃고 되살릴 길이 없다.
+        //   내리는 것은 게스트가 설치 스크립트를 받아 간 **뒤에** 그 스크립트가 한다
         let token = agent::token(&vm.vmx).ok_or_else(|| Fail::new("store_failed", "the agent token could not be read back"))?;
         let config = json!({ "hub": hub_address, "vm": store::vm_key(&vm.vmx) }).to_string();
-        let report = keyboard_install(&vm.vmx, &ip, &hub_address, &exe, &token, &config, autostart)?;
+        // 에이전트가 붙어 있으면 명령을 치지 않고 에이전트에게 시킨다(입력기·초점과 무관하고 17초의 타이핑이 없다)
+        let report = keyboard_install(server, seen == Some(true), &vm.vmx, &ip, &hub_address, &exe, &token, &config, autostart)?;
         steps.borrow_mut().extend(report);
     }
 
@@ -1149,7 +1157,7 @@ fn install(server: &mut Server, args: &Value) -> Res<Output> {
     plain(json!({
         "installed": true,
         "connected": connected,
-        "method": if by_keyboard { "keyboard (Run dialog, one-time download from this Mac)" } else { "vmrun" },
+        "method": if by_keyboard { "one-time download from this Mac, started by the connected agent or by typing into the Run dialog (see steps)" } else { "vmrun" },
         "guestDir": "C:\\xware",
         "agentCallsInTo": hub_address,
         "autostart": if autostart { "added to this Windows user's startup programs (HKCU Run); also turned off the full-screen \"finish setting up your device\" page Windows can show after sign-in (HKCU UserProfileEngagement\\ScoobeSystemSettingEnabled = 0), because it blocks startup programs" } else { "not set: after a reboot the agent stays down until agent_install runs again" },
@@ -1162,7 +1170,8 @@ fn install(server: &mut Server, args: &Value) -> Res<Output> {
 //#region 키보드 설치 — 게스트 계정 없이: 실행 창에 짧은 명령 하나를 치고, 게스트가 이 맥에서 내려받게 한다
 /// 한 번만 쓰는 주소로 파일 넷을 내준다. 친 글에는 토큰이 없다(일회용 열쇠뿐). 게스트의 주소에서 온 것만 받는다.
 /// ⚠️ 토큰은 VM 망 위를 평문 HTTP 로 지난다 — vmrun 복사보다 약하다(같은 VM 망의 다른 게스트가 엿볼 수 있다)
-fn keyboard_install(vmx: &str, guest_ip: &str, hub_address: &str, exe: &std::path::Path, token: &str, config: &str, autostart: bool) -> Res<Vec<Value>> {
+#[allow(clippy::too_many_arguments)]
+fn keyboard_install(server: &mut Server, via_agent: bool, vmx: &str, guest_ip: &str, hub_address: &str, exe: &std::path::Path, token: &str, config: &str, autostart: bool) -> Res<Vec<Value>> {
     use std::io::{Read, Write};
     let host_ip = hub_address.rsplit_once(':').map(|(h, _)| h).unwrap_or(hub_address);
     let listener = std::net::TcpListener::bind((host_ip, 0)).map_err(|e| Fail::new("install_server_failed", format!("could not open a one-time download port on {host_ip}: {e}")))?;
@@ -1176,9 +1185,13 @@ fn keyboard_install(vmx: &str, guest_ip: &str, hub_address: &str, exe: &std::pat
     let dir = "C:\\xware";
     let mut script = String::from("@echo off\r\ntitle X Ware - installing the guest agent\r\n");
     script += &format!("set B={base}\r\nif not exist {dir} mkdir {dir}\r\n");
+    // ★ 먼저 다 받아 놓고(.new) 그 다음에 도는 에이전트를 내린다 — 받다가 실패하면 도는 에이전트는 그대로 남는다
+    for name in ["agent-token", "agent.json", "xware-agent.exe"] {
+        script += &format!("curl -sf %B%/{name} -o {dir}\\{name}.new || goto fail\r\n");
+    }
     script += "taskkill /f /im xware-agent.exe >nul 2>&1\r\nping -n 2 127.0.0.1 >nul\r\n";
     for name in ["agent-token", "agent.json", "xware-agent.exe"] {
-        script += &format!("curl -sf %B%/{name} -o {dir}\\{name} || goto fail\r\n");
+        script += &format!("move /y {dir}\\{name}.new {dir}\\{name} >nul || goto fail\r\n");
     }
     if autostart {
         script += &format!("reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v XwareAgent /t REG_SZ /d {dir}\\xware-agent.exe /f >nul 2>&1\r\n");
@@ -1190,13 +1203,30 @@ fn keyboard_install(vmx: &str, guest_ip: &str, hub_address: &str, exe: &std::pat
     let mut report: Vec<Value> = Vec::new();
     let started = std::time::Instant::now();
     store::journal("agent_install", vmx, "keyboard", "sent");
-    //#region 실행 창을 열고 명령을 친다
-    mks::key(vmx, 21, mks::WIN)?;
-    std::thread::sleep(Duration::from_millis(1200));
-    mks::key(vmx, 4, mks::CTRL)?;
-    let typed = mks::type_text(vmx, &format!("cmd /c \"cd /d %TEMP% && curl -sO {base}/xw.cmd && xw.cmd\""))?;
-    mks::key(vmx, 40, 0)?;
-    report.push(json!({ "step": "typed the command into the Run dialog", "keys": typed, "ms": started.elapsed().as_millis() as u64 }));
+    //#region 명령을 게스트에 넣는다 — 붙어 있는 에이전트에게 시키거나, 실행 창을 열고 친다
+    let command = format!("/c \"cd /d %TEMP% && curl -sO {base}/xw.cmd && xw.cmd\"");
+    // 에이전트가 띄운 cmd 는 에이전트의 콘솔에 매여 있어, 스크립트가 에이전트를 내리는 순간 함께 죽는다(실측: xw.cmd 만 받고 멎었다).
+    //   `start` 로 제 콘솔 창을 가진 cmd 를 따로 띄운다
+    let detached = format!("/c start \"X Ware\" cmd {command}");
+    let mut typed_it = !via_agent;
+    if via_agent {
+        match server.agent_call(vmx, "launch", json!({ "path": "cmd.exe", "args": detached })) {
+            Ok(_) => report.push(json!({ "step": "asked the connected agent to run the command", "ms": started.elapsed().as_millis() as u64 })),
+            // 에이전트가 못 하면(끊겼다, 입력이 막혔다) 치는 길로 내려간다
+            Err(e) => {
+                report.push(json!({ "step": "asked the connected agent to run the command", "failed": format!("{}: {}", e.code, e.message) }));
+                typed_it = true;
+            }
+        }
+    }
+    if typed_it {
+        mks::key(vmx, 21, mks::WIN)?;
+        std::thread::sleep(Duration::from_millis(1200));
+        mks::key(vmx, 4, mks::CTRL)?;
+        let typed = mks::type_text(vmx, &format!("cmd {command}"))?;
+        mks::key(vmx, 40, 0)?;
+        report.push(json!({ "step": "typed the command into the Run dialog", "keys": typed, "ms": started.elapsed().as_millis() as u64 }));
+    }
     //#endregion
 
     //#region 게스트가 가지러 오기를 기다린다 — 쳤다고 된 것이 아니다. 가지러 온 것이 증거다
@@ -1254,10 +1284,12 @@ fn keyboard_install(vmx: &str, guest_ip: &str, hub_address: &str, exe: &std::pat
     //#endregion
     report.push(json!({ "step": "guest downloaded", "files": fetched, "ms": started.elapsed().as_millis() as u64 }));
     if fetched.is_empty() {
-        // 실행 창이나 오류 창이 남아 있으면 닫는다
-        let _ = mks::key(vmx, 41, 0);
+        // 실행 창이나 오류 창이 남아 있으면 닫는다(친 경우에만 — 에이전트에게 시킨 경우엔 열린 창이 없다)
+        if typed_it {
+            let _ = mks::key(vmx, 41, 0);
+        }
         store::journal("agent_install", vmx, "keyboard", "no_fetch");
-        return Err(Fail::new("keyboard_install_no_fetch", format!("The command was typed into the guest, but the guest never came to this Mac ({host_ip}:{port}) for the files within 25 s, so the agent is not installed. Escape was sent to close a leftover dialog. Look with vm_screenshot. Usual causes: Windows was at the sign-in screen or another window took the keys; a Korean or other input method was on, so the letters came out wrong (switch the guest to English input and retry); the macOS firewall blocked the incoming connection to xware-mcp; or the guest network is not NAT.")));
+        return Err(Fail::new("keyboard_install_no_fetch", format!("The command was sent to the guest, but the guest never came to this Mac ({host_ip}:{port}) for the files within 25 s, so the agent is not installed. Escape was sent to close a leftover dialog. Look with vm_screenshot. Usual causes: Windows was at the sign-in screen or another window took the keys; a Korean or other input method was on, so the letters came out wrong (switch the guest to English input and retry); the macOS firewall blocked the incoming connection to xware-mcp; or the guest network is not NAT.")));
     }
     if !done {
         store::journal("agent_install", vmx, "keyboard", "failed");

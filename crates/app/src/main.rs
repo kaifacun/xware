@@ -117,6 +117,8 @@ fn screen(vm: String) -> Value {
     }
     if r.get("error").is_none() {
         if let Ok(bytes) = std::fs::read(&path) {
+            // 호스트 캡처는 PNG 로 온다 — 형식을 내용으로 판별해 알린다
+            r["mime"] = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png" } else { "image/jpeg" }.into();
             r["data"] = b64(&bytes).into();
         }
     }
@@ -206,6 +208,10 @@ fn save_credentials(user: String, pass: String, pin: String, encryption: String)
             return json!({ "error": "keychain_failed", "message": e });
         }
         saved.push(account);
+    }
+    // 다시 저장했으면 「거절당했다」 기록을 지워 한 번 더 시도하게 한다
+    if saved.iter().any(|a| matches!(*a, "guest-user" | "guest-pass")) {
+        xware_host::fusion::clear_rejections();
     }
     let c = creds::read();
     json!({ "saved": saved, "guest": c.guest_source, "pin": c.pin_source, "encryption": c.encryption_source })

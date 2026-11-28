@@ -165,6 +165,14 @@ pub fn account_rejected(vmx: &str) -> bool {
     let c = creds::read();
     c.has_account() && std::fs::read_to_string(rejected_marker(vmx)).map(|m| m.trim() == c.account_fingerprint(&rejection_salt(vmx))).unwrap_or(false)
 }
+/// 거절 기록을 지운다 — 사용자가 자격 증명을 다시 저장했을 때(같은 값이어도 다시 시도하게)
+pub fn clear_rejections() {
+    if let Ok(dirs) = std::fs::read_dir(crate::store::root().join("vms")) {
+        for d in dirs.flatten() {
+            let _ = std::fs::remove_file(d.path().join("guest-account-rejected"));
+        }
+    }
+}
 /// vmrun 으로 게스트 안의 일을 할 수 있는가: 계정이 있고, 거절당한 적이 없다
 pub fn guest_access(vmx: &str) -> bool {
     // 시험 이음새: 게스트 계정이 없는(PIN 만 있는) 구성을 키체인을 건드리지 않고 본다
