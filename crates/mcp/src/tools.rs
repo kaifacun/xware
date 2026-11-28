@@ -161,6 +161,8 @@ const TOOLS: &[Tool] = &[
     //#region 접근성이 못 닿는 곳과 손 밖의 일
     Tool { name: "read_text", title: "Read text off the screen (OCR)", description: "Read the text visible in a region, a window, or the whole screen with the OCR that ships in Windows, and get each line with the screen coordinates of its centre, ready for click. This is the way into windows that expose nothing through accessibility. With query, only lines containing it come back and x, y point at the matching words themselves. Small areas (under a megapixel) are enlarged before reading. It reads only the languages listed in languages; text in another language comes out wrong or empty. Reading a full 2152x1352 screen takes a few hundred ms.", schema: || schema(json!({ "exact": { "type": "boolean", "default": false, "description": "Linux guests: read the letters as seen, without dictionary correction. Use for names, codes and numbers." }, "expect": { "type": "array", "items": { "type": "string" }, "description": "Linux guests: words likely to appear (for example the names you are looking for); helps the recognizer choose them. Ignored with exact." }, "verify": { "type": "boolean", "default": false, "description": "Linux guests: read twice (with and without dictionary correction) and add agrees to each line." }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "window": { "description": "\"foreground\" or a window handle. Not together with region." }, "query": { "type": "string" }, "language": { "type": "string", "description": "Recognizer language tag such as ko or en-US, one of languages. Omit for the user's language. One language per read: read Korean text with ko." } }), &[]) },
     Tool { name: "clipboard_get", title: "Read the clipboard", description: "Return the text on the guest's clipboard, or null when it holds no text. Pair it with press_key c + ctrl to read a selection exactly, which is more reliable than reading it off a picture. The clipboard may hold something the user copied: read it when the task needs it.", schema: || schema(json!({}), &[]) },
+    Tool { name: "text_locate", title: "Find text on screen", description: "Find where a piece of visible text is on the guest screen and get the exact box of just those characters: start (the left edge of the first character) and end (the right edge of the last one) in screen pixels, the box, and the line it was found in. Works in any app and on any guest, because it reads a picture of the screen on the Mac (OCR, Korean and English): it does not need the app to expose anything. Use it before selecting, clicking inside a sentence, or dragging from one word to another. Matching ignores case; give the text as it appears. Several matches come back top to bottom; region narrows the search. OCR can misread, so a text that is on screen can fail to match: try a shorter, plainer piece of it. The boxes come from the recognizer and are close but not pixel-exact.", schema: || schema(json!({ "query": { "type": "string" }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "exact": { "type": "boolean", "default": false, "description": "Read without dictionary correction (names, codes)." } }), &["query"]) },
+    Tool { name: "select_text", title: "Select text on screen", description: "Select a piece of visible text the way a person does and prove what got selected. It finds the text (as text_locate does), clicks at its start, shift-clicks at its end, copies the selection and compares it with what you asked for; when it is off by a character or two it fixes the end with Shift+Left or Shift+Right or re-places the start, up to three times, and then puts the clipboard back. The result carries selected (true only when the copied text equals the query, ignoring case and spacing), expected, actual, method and corrections. The selection is left in place, so the next key acts on it (typing replaces it, Delete removes it, Ctrl+C copies it). occurrence picks which match when the text appears more than once (1 is the first, top to bottom). It needs an app where a click places the caret, Shift+click extends the selection and Ctrl+C copies: editors, documents, plain text on a web page. CAUTION: it CLICKS on the text, so on a link, a button, a tab or a menu item that click activates it (a link navigates away) instead of selecting; use it only on text that is not itself clickable. It does not work in a terminal (Ctrl+C interrupts there) or on text that cannot be selected.", schema: || schema(json!({ "query": { "type": "string" }, "occurrence": { "type": "integer", "minimum": 1, "default": 1 }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "exact": { "type": "boolean", "default": false } }), &["query"]) },
     Tool { name: "paste_text", title: "Paste text", description: "Put text into whatever has keyboard focus by pasting it: the fastest way to enter anything longer than a few words, and exact for Korean and other non-Latin text in any app. One call puts the text on the guest's clipboard, presses the paste shortcut and then puts the previous clipboard text back. It takes a fraction of a second whatever the length (type_text takes tens of milliseconds a character). Use type_text instead when the target reacts to each keystroke (search-as-you-type, games, password fields that refuse pasting) and for short text. terminal true pastes with Ctrl+Shift+V, which Linux terminals need. A newline in the text is pasted as a newline, so in a chat box or a shell it may send or run what you pasted: check where the focus is. Sent, not confirmed: look at the screen.", schema: || schema(merge(json!({ "text": { "type": "string", "maxLength": 200000 }, "terminal": { "type": "boolean", "default": false, "description": "Paste with Ctrl+Shift+V (Linux terminals)." }, "restoreClipboard": { "type": "boolean", "default": true } }), after_props()), &["text"]) },
     Tool { name: "clipboard_set", title: "Set the clipboard", description: "Put text on the guest's clipboard, replacing what was there. Followed by press_key v + ctrl this pastes long or non-Latin text in one step, much faster than type_text.", schema: || schema(json!({ "text": { "type": "string", "maxLength": 200000 } }), &["text"]) },
     Tool { name: "launch", title: "Open a program, document or URL", description: "Open something the way double-clicking it in Explorer would: a program (full path, or a name on PATH such as notepad.exe), a document, a folder, or a URL (opens in the default browser). args is one string of command-line arguments. pid is null when an already running program took it. It is a gesture: it takes until, see and targets like click, so launch with until { process, fresh: true } returns when the new window is up. A program that asks for elevation raises a UAC prompt on the secure desktop: answer it with vm_key.", schema: || schema(merge(json!({ "path": { "type": "string" }, "args": { "type": "string" }, "cwd": { "type": "string" } }), after_props()), &["path"]) },
@@ -430,6 +432,17 @@ pub fn call(server: &mut Server, name: &str, mut args: Value) -> Res<Output> {
             }
             // gui 를 말하지 않으면 사용자가 앱에서 정한 시작 방식을 따른다(기본: 창과 함께)
             start_vm(&vm.vmx, args.get("gui").and_then(|v| v.as_bool()).unwrap_or_else(store::start_with_window))
+        }
+        "text_locate" => {
+            let vm = resolve(&args)?;
+            let started = std::time::Instant::now();
+            let found = locate_text(server, &vm, str_arg(&args, "query")?, args.get("region").filter(|r| r.is_object()), args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false))?;
+            plain(json!({ "matches": found.iter().map(|m| m.json()).collect::<Vec<_>>(), "count": found.len(), "readBy": "OCR on the Mac", "elapsedMs": started.elapsed().as_millis() as u64,
+                "note": if found.is_empty() { Value::from("Not found. OCR can misread a word: try a shorter, plainer piece of the text, or look with screenshot.") } else { Value::from("start is the left edge of the first character and end the right edge of the last, at the middle height of the line, in screen pixels.") } }))
+        }
+        "select_text" => {
+            let vm = resolve(&args)?;
+            plain(select_text(server, &vm, &args)?)
         }
         "paste_text" => {
             let vm = resolve(&args)?;
@@ -1346,6 +1359,146 @@ fn install(server: &mut Server, args: &Value) -> Res<Output> {
 }
 //#endregion
 
+//#region 글자 위치 찾기와 범위 선택 — 화면의 글을 이 Mac 에서 읽어 글자 구간의 상자를 얻고, 사람처럼 클릭 + Shift+클릭으로 고른 뒤 복사해서 확인한다
+struct TextMatch {
+    line: String,
+    matched: String,
+    /// 화면 픽셀: 상자 x, y, w, h
+    rect: (i64, i64, i64, i64),
+    confidence: f64,
+}
+
+impl TextMatch {
+    fn mid_y(&self) -> i64 {
+        self.rect.1 + self.rect.3 / 2
+    }
+    fn json(&self) -> Value {
+        json!({ "text": self.matched, "line": self.line, "start": { "x": self.rect.0, "y": self.mid_y() }, "end": { "x": self.rect.0 + self.rect.2, "y": self.mid_y() },
+            "box": { "x": self.rect.0, "y": self.rect.1, "w": self.rect.2, "h": self.rect.3 }, "lineHeight": self.rect.3, "confidence": self.confidence })
+    }
+}
+
+fn locate_text(server: &mut Server, vm: &fusion::Vm, query: &str, region: Option<&Value>, exact: bool) -> Res<Vec<TextMatch>> {
+    if query.trim().is_empty() {
+        return Err(Fail::new("bad_args", "query must not be empty."));
+    }
+    let (data, (iw, ih), (rx, ry, rw, rh), _) = linux_frame(server, vm, region)?;
+    if iw < 2.0 || ih < 2.0 {
+        return Err(Fail::new("capture_failed", "The screen picture is empty (the guest display may be off or locked)."));
+    }
+    let options = xware_host::ocr::Options { no_correction: exact, custom_words: Vec::new(), find: Some(query.to_string()) };
+    let languages = ["ko-KR", "en-US"];
+    let lines = match xware_host::ocr::read_base64(&data, iw, ih, &languages, &options) {
+        Ok(l) => l,
+        Err(first) => ocr_in_child(&data, iw, ih, &languages, &options).map_err(|_| first)?,
+    };
+    let (sx, sy) = (rw / iw, rh / ih);
+    let mut out = Vec::new();
+    for l in lines {
+        for (r, matched) in &l.hits {
+            out.push(TextMatch { line: l.text.clone(), matched: matched.clone(), rect: ((rx + r.0 * sx).round() as i64, (ry + r.1 * sy).round() as i64, (r.2 * sx).round() as i64, (r.3 * sy).round() as i64), confidence: (l.confidence as f64 * 100.0).round() / 100.0 });
+        }
+    }
+    Ok(out)
+}
+
+/// 견줄 때는 대소문자와 띄어쓰기의 차이를 보지 않는다
+fn squeeze(s: &str) -> String {
+    s.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn select_text(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Value> {
+    let started = std::time::Instant::now();
+    let query = str_arg(args, "query")?;
+    let nth = args.get("occurrence").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
+    let found = locate_text(server, vm, query, args.get("region").filter(|r| r.is_object()), args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false))?;
+    let Some(m) = found.get(nth - 1) else {
+        return Err(Fail::new("text_not_found", if found.is_empty() { "That text was not found on the screen. OCR can misread a word: try a shorter, plainer piece of it, or scroll it into view.".to_string() } else { format!("The text appears {} time(s); there is no occurrence {nth}.", found.len()) }));
+    };
+    let vmx = vm.vmx.clone();
+    let y = m.mid_y();
+    let char_w = (m.rect.2 as f64 / m.matched.chars().count().max(1) as f64).max(2.0);
+    let before = server.agent_call(&vmx, "clipboard_get", json!({})).ok().and_then(|r| r["text"].as_str().map(|s| s.to_string()));
+    let want = squeeze(query);
+    // 고른 것을 복사해 읽는다. 앞의 클립보드와 같은 글이 그대로 남아 있는 것을 「복사됨」으로 읽지 않게, 먼저 표식을 넣어 둔다
+    let copy = |server: &mut Server| -> Res<String> {
+        let marker = format!("xware-select-{}", xware_proto::auth::nonce());
+        server.agent_call(&vmx, "clipboard_set", json!({ "text": marker }))?;
+        server.agent_call(&vmx, "key", json!({ "key": "c", "modifiers": ["ctrl"], "settleMs": 0 }))?;
+        // 길어도 1.5초만 기다린다. 읽기가 실패해도(리눅스: 클립보드 주인이 답하지 않으면 2초 걸린다) 복사가 안 된 것으로 본다
+        let waiting = std::time::Instant::now();
+        while waiting.elapsed() < Duration::from_millis(1500) {
+            std::thread::sleep(Duration::from_millis(80));
+            if let Ok(now) = server.agent_call(&vmx, "clipboard_get", json!({})) {
+                match now["text"].as_str() {
+                    Some(t) if t != marker => return Ok(t.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        Ok(String::new())
+    };
+    let place = |server: &mut Server, start_x: i64, end_x: i64| -> Res<()> {
+        server.agent_call(&vmx, "click", json!({ "x": start_x, "y": y, "settleMs": 0 }))?;
+        std::thread::sleep(Duration::from_millis(120));
+        server.agent_call(&vmx, "click", json!({ "x": end_x, "y": y, "modifiers": ["shift"], "settleMs": 0 }))?;
+        std::thread::sleep(Duration::from_millis(120));
+        Ok(())
+    };
+    let (mut start_x, end_x) = (m.rect.0, m.rect.0 + m.rect.2);
+    place(server, start_x, end_x)?;
+    let mut actual = copy(server)?;
+    let mut corrections = 0;
+    let mut log: Vec<String> = Vec::new();
+    // 맞았다 = 글자가 같고(대소문자·안쪽 띄어쓰기는 보지 않는다) 앞뒤에 딸려 온 빈칸이 없다
+    let fits = |a: &str| squeeze(a) == want && a.trim() == a;
+    // 아무것도 복사되지 않았으면 고를 수 없는 글이다(제목·라벨·버튼) — 자리를 옮겨 가며 더 누르지 않는다
+    while !fits(&actual) && !actual.is_empty() && corrections < 3 {
+        let got = squeeze(&actual);
+        corrections += 1;
+        if got == want {
+            // 글자는 맞는데 빈칸이 딸려 왔다(실측: 「오후 회의 」, 「 fox」) — 뒤의 것은 Shift+왼쪽으로, 앞의 것은 시작점을 옮겨 뗀다
+            let trailing = actual.chars().rev().take_while(|c| c.is_whitespace()).count();
+            if trailing > 0 {
+                server.agent_call(&vmx, "key", json!({ "key": "left", "modifiers": ["shift"], "count": trailing, "settleMs": 0 }))?;
+                log.push(format!("dropped {trailing} trailing space(s)"));
+            } else {
+                start_x += (char_w * 0.6).round() as i64;
+                place(server, start_x, end_x)?;
+                log.push(format!("dropped a leading space: start moved to x {start_x}"));
+            }
+        } else if !got.is_empty() && got.starts_with(&want) {
+            // 끝이 넘쳤다 → Shift+왼쪽
+            let extra = actual.trim_end().chars().count().saturating_sub(query.trim().chars().count()).max(1);
+            server.agent_call(&vmx, "key", json!({ "key": "left", "modifiers": ["shift"], "count": extra, "settleMs": 0 }))?;
+            log.push(format!("end shortened by {extra}"));
+        } else if !got.is_empty() && want.starts_with(&got) {
+            // 끝이 모자랐다 → Shift+오른쪽
+            let missing = query.trim().chars().count().saturating_sub(actual.trim().chars().count()).max(1);
+            server.agent_call(&vmx, "key", json!({ "key": "right", "modifiers": ["shift"], "count": missing, "settleMs": 0 }))?;
+            log.push(format!("end extended by {missing}"));
+        } else {
+            // 앞이 어긋났다(앞에 글자가 더 붙었거나 빠졌다) → 시작점을 글자 폭만큼 옮겨 다시 고른다
+            let lead_extra = got.len() > want.len() && got.ends_with(&want);
+            start_x += if lead_extra { (char_w * 0.6).round() as i64 } else { -(char_w * 0.6).round() as i64 };
+            place(server, start_x, end_x)?;
+            log.push(format!("start moved to x {start_x}"));
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        actual = copy(server)?;
+    }
+    // 클립보드를 되돌린다(고른 범위는 그대로 둔다)
+    let restored = match &before {
+        Some(b) => server.agent_call(&vmx, "clipboard_set", json!({ "text": b })).is_ok(),
+        None => server.agent_call(&vmx, "clipboard_set", json!({ "text": "" })).is_ok(),
+    };
+    let selected = fits(&actual);
+    Ok(json!({ "selected": selected, "expected": query, "actual": actual, "method": "click + shift-click, verified by copying", "corrections": corrections, "correctionLog": log,
+        "at": m.json(), "occurrences": found.len(), "clipboardRestored": restored, "elapsedMs": started.elapsed().as_millis() as u64,
+        "note": if selected { Value::from("The selection is in place: the next key acts on it.") } else if actual.is_empty() { Value::from(if found.len() > nth { format!("Nothing could be copied at occurrence {nth}: that text is probably not selectable there (a title, a label, a button). The text appears {} times on screen: try occurrence {}.", found.len(), nth + 1) } else { "Nothing could be copied: the text may not be selectable here, or the app does not copy with Ctrl+C. Look at the screen.".to_string() }) } else { Value::from("The selection does not match what was asked for after the corrections. Look at the screen; do not act on it blindly.") } }))
+}
+//#endregion
+
 //#region 붙여넣기 — 글을 게스트의 클립보드에 넣고 붙여넣기 단축키를 누른 뒤, 클립보드를 되돌린다
 /// (결과, 걸린 ms). 글의 길이와 무관하게 한 번에 들어간다
 pub fn paste_into_guest(server: &mut Server, vmx: &str, text: &str, terminal: bool, restore: bool, settle_ms: Option<u64>) -> Res<(Value, u64)> {
@@ -1409,14 +1562,14 @@ fn ocr_in_child(data_base64: &str, w: f64, h: f64, languages: &[&str], options: 
     let path = std::env::temp_dir().join(format!("xware-ocr-{}-{}.img", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
     std::fs::write(&path, bytes).map_err(|e| fail(e.to_string()))?;
     let exe = std::env::current_exe().map_err(|e| fail(e.to_string()))?;
-    let out = std::process::Command::new(exe).args(["ocr", "--json", &path.to_string_lossy(), &w.to_string(), &h.to_string(), &languages.join(","), &json!({ "noCorrection": options.no_correction, "customWords": options.custom_words }).to_string()]).output();
+    let out = std::process::Command::new(exe).args(["ocr", "--json", &path.to_string_lossy(), &w.to_string(), &h.to_string(), &languages.join(","), &json!({ "noCorrection": options.no_correction, "customWords": options.custom_words, "find": options.find }).to_string()]).output();
     let _ = std::fs::remove_file(&path);
     let out = out.map_err(|e| fail(e.to_string()))?;
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| fail(format!("the helper process gave no answer: {e}")))?;
     if let Some(code) = v["error"].as_str() {
         return Err(Fail::new(code, v["message"].as_str().unwrap_or("").to_string()));
     }
-    Ok(v["lines"].as_array().map(|a| a.iter().map(|r| xware_host::ocr::Line { text: r[0].as_str().unwrap_or("").to_string(), rect: (r[1].as_f64().unwrap_or(0.0), r[2].as_f64().unwrap_or(0.0), r[3].as_f64().unwrap_or(0.0), r[4].as_f64().unwrap_or(0.0)), confidence: r[5].as_f64().unwrap_or(0.0) as f32 }).collect()).unwrap_or_default())
+    Ok(v["lines"].as_array().map(|a| a.iter().map(|r| xware_host::ocr::Line { text: r[0].as_str().unwrap_or("").to_string(), rect: (r[1].as_f64().unwrap_or(0.0), r[2].as_f64().unwrap_or(0.0), r[3].as_f64().unwrap_or(0.0), r[4].as_f64().unwrap_or(0.0)), confidence: r[5].as_f64().unwrap_or(0.0) as f32, hits: r[6].as_array().map(|h| h.iter().map(|x| ((x[0].as_f64().unwrap_or(0.0), x[1].as_f64().unwrap_or(0.0), x[2].as_f64().unwrap_or(0.0), x[3].as_f64().unwrap_or(0.0)), x[4].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default() }).collect()).unwrap_or_default())
 }
 
 fn base64_decode(text: &str) -> Option<Vec<u8>> {
@@ -1453,7 +1606,7 @@ fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) ->
     let exact = args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
     let verify = args.get("verify").and_then(|v| v.as_bool()).unwrap_or(false);
     let expect: Vec<String> = args.get("expect").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).take(500).collect()).unwrap_or_default();
-    let options = xware_host::ocr::Options { no_correction: exact, custom_words: expect.clone() };
+    let options = xware_host::ocr::Options { no_correction: exact, custom_words: expect.clone(), find: None };
     let read_once = |o: &xware_host::ocr::Options| -> Res<Vec<xware_host::ocr::Line>> {
         match xware_host::ocr::read_base64(&data, iw, ih, &languages, o) {
             Ok(l) => Ok(l),
@@ -1464,7 +1617,7 @@ fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) ->
     };
     let lines = read_once(&options)?;
     // 다른 방식으로 한 번 더 읽은 것. 같은 자리의 줄이 같은 글이면 「agrees」
-    let second = if verify { Some(read_once(&xware_host::ocr::Options { no_correction: !exact, custom_words: expect.clone() })?) } else { None };
+    let second = if verify { Some(read_once(&xware_host::ocr::Options { no_correction: !exact, custom_words: expect.clone(), find: None })?) } else { None };
     let agrees = |l: &xware_host::ocr::Line| -> Option<bool> {
         let other = second.as_ref()?;
         let (cx, cy) = (l.rect.0 + l.rect.2 / 2.0, l.rect.1 + l.rect.3 / 2.0);

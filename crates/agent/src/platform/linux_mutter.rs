@@ -358,6 +358,17 @@ impl Desktop for MutterDesktop {
 
     fn grab(&self, r: Rect) -> Result<Frame, OpError> {
         let _ = self.ensure();
+        // 화면 스트림이 죽었으면(자식 프로세스가 끝났다, 세션이 닫혔다) 세션을 새로 연다 — 다만 30초에 한 번만.
+        //   스트림을 세울 수 없는 게스트에서 볼 때마다 3초씩 기다리지 않게
+        if self.eyes().is_none() {
+            static LAST_TRY: Mutex<Option<Instant>> = Mutex::new(None);
+            let mut last = LAST_TRY.lock().unwrap_or_else(|p| p.into_inner());
+            if last.map(|t| t.elapsed() > Duration::from_secs(30)).unwrap_or(true) {
+                *last = Some(Instant::now());
+                *self.session.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                let _ = self.ensure();
+            }
+        }
         let eyes = self.eyes().ok_or_else(|| err("capture_failed", NO_EYES))?;
         // 첫 장은 스트림이 선 뒤 조금 있다가 온다
         let started = Instant::now();

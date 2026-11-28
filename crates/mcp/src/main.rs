@@ -81,9 +81,9 @@ fn main() {
             let langs: Vec<&str> = a.get(4).map(|l| l.split(',').collect()).unwrap_or_else(|| vec!["ko-KR", "en-US"]);
             // 다섯째 인자: 읽는 방식(JSON) — {"noCorrection":bool,"customWords":[…]}
             let o: Value = a.get(5).and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
-            let options = xware_host::ocr::Options { no_correction: o["noCorrection"].as_bool().unwrap_or(false), custom_words: o["customWords"].as_array().map(|w| w.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default() };
+            let options = xware_host::ocr::Options { no_correction: o["noCorrection"].as_bool().unwrap_or(false), custom_words: o["customWords"].as_array().map(|w| w.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default(), find: o["find"].as_str().map(|s| s.to_string()) };
             match xware_host::ocr::read_with(&bytes, w, h, &langs, &options) {
-                Ok(lines) => println!("{}", json!({ "lines": lines.iter().map(|l| json!([l.text, l.rect.0, l.rect.1, l.rect.2, l.rect.3, l.confidence])).collect::<Vec<_>>() })),
+                Ok(lines) => println!("{}", json!({ "lines": lines.iter().map(|l| json!([l.text, l.rect.0, l.rect.1, l.rect.2, l.rect.3, l.confidence, l.hits.iter().map(|(r, t)| json!([r.0, r.1, r.2, r.3, t])).collect::<Vec<_>>()])).collect::<Vec<_>>() })),
                 Err(e) => println!("{}", json!({ "error": e.code, "message": e.message })),
             }
             return;

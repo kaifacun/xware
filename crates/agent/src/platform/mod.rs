@@ -117,8 +117,8 @@ mod win_extra;
 mod windows;
 
 #[cfg(windows)]
-pub fn desktop() -> Result<Box<dyn Desktop>, OpError> {
-    Ok(Box::new(windows::WindowsDesktop::new()?))
+pub fn desktop() -> Result<std::sync::Arc<dyn Desktop>, OpError> {
+    Ok(std::sync::Arc::new(windows::WindowsDesktop::new()?))
 }
 
 #[cfg(target_os = "linux")]
@@ -128,15 +128,22 @@ mod linux_mutter;
 
 /// 리눅스: Wayland 세션이면 GNOME 의 원격 제어 인터페이스로, 아니면 X11 로
 #[cfg(target_os = "linux")]
-pub fn desktop() -> Result<Box<dyn Desktop>, OpError> {
+pub fn desktop() -> Result<std::sync::Arc<dyn Desktop>, OpError> {
     let wayland = std::env::var("XDG_SESSION_TYPE").map(|s| s == "wayland").unwrap_or(false) || std::env::var_os("WAYLAND_DISPLAY").is_some();
     if wayland {
-        return Ok(Box::new(linux_mutter::MutterDesktop::new()?));
+        // ★ 하나를 만들어 계속 쓴다. 이 손은 GNOME 의 원격 제어 세션·화면 스트림·그것을 받는 자식 프로세스를 쥐고 있다.
+        //   실측(2026-11-28): 요청마다 새로 만들었더니(수천 번) 화면 스트림이 서지 않게 되어 요청 하나에 3초씩 걸렸다
+        static ONE: std::sync::Mutex<Option<std::sync::Arc<linux_mutter::MutterDesktop>>> = std::sync::Mutex::new(None);
+        let mut guard = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_none() {
+            *guard = Some(std::sync::Arc::new(linux_mutter::MutterDesktop::new()?));
+        }
+        return Ok(guard.clone().unwrap());
     }
-    Ok(Box::new(linux::LinuxDesktop::new()?))
+    Ok(std::sync::Arc::new(linux::LinuxDesktop::new()?))
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn desktop() -> Result<Box<dyn Desktop>, OpError> {
+pub fn desktop() -> Result<std::sync::Arc<dyn Desktop>, OpError> {
     Err(OpError::new("unsupported_os", format!("xware-agent has no desktop backend for {} yet", std::env::consts::OS)))
 }

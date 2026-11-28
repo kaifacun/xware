@@ -10,6 +10,8 @@ pub struct Line {
     pub rect: (f64, f64, f64, f64),
     /// 0~1. Vision 이 준 값 그대로
     pub confidence: f32,
+    /// `Options::find` 로 찾은 글이 이 줄에 있으면, 그 글자 구간들의 상자(그림 픽셀: x, y, w, h)와 실제로 맞은 글
+    pub hits: Vec<((f64, f64, f64, f64), String)>,
 }
 
 /// 읽는 방식. 기본은 언어 교정을 켠다(낱말을 사전에 맞춰 고친다 — 문장에는 이롭고 이름에는 해로울 수 있다)
@@ -19,6 +21,8 @@ pub struct Options {
     pub no_correction: bool,
     /// 나올 법한 낱말들(이름 명단 등). 교정이 켜져 있을 때만 쓰인다
     pub custom_words: Vec<String>,
+    /// 줄 안에서 이 글을 찾아(대소문자 무시) 그 글자 구간의 상자를 함께 낸다
+    pub find: Option<String>,
 }
 
 #[cfg(target_os = "macos")]
@@ -57,7 +61,34 @@ pub fn read_with(image: &[u8], width: f64, height: f64, languages: &[&str], opti
                 let b = obs.boundingBox();
                 let (x, w) = (b.origin.x * width, b.size.width * width);
                 let (h, y) = (b.size.height * height, (1.0 - b.origin.y - b.size.height) * height);
-                out.push(Line { text: best.string().to_string(), rect: (x, y, w, h), confidence: best.confidence() });
+                let text = best.string().to_string();
+                //#region 찾는 글의 글자 구간 상자 — Vision 이 구간(UTF-16 단위)의 상자를 준다. 딱 맞는 상자는 아니다(Apple 의 설명: 화면 표시용)
+                let mut hits = Vec::new();
+                if let Some(want) = options.find.as_deref().map(|w| w.to_lowercase()).filter(|w| !w.is_empty()) {
+                    let lower = text.to_lowercase();
+                    // 소문자로 바꿔도 길이가 같은 글에서만 찾는다(대부분의 글이 그렇다) — 자리 계산이 어긋나지 않게
+                    if lower.chars().count() == text.chars().count() {
+                        let chars: Vec<char> = text.chars().collect();
+                        let lchars: Vec<char> = lower.chars().collect();
+                        let wchars: Vec<char> = want.chars().collect();
+                        let mut i = 0;
+                        while i + wchars.len() <= lchars.len() {
+                            if lchars[i..i + wchars.len()] == wchars[..] {
+                                let start16: usize = chars[..i].iter().map(|c| c.len_utf16()).sum();
+                                let len16: usize = chars[i..i + wchars.len()].iter().map(|c| c.len_utf16()).sum();
+                                if let Ok(r) = best.boundingBoxForRange_error(objc2_foundation::NSRange::new(start16, len16)) {
+                                    let rb = r.boundingBox();
+                                    hits.push(((rb.origin.x * width, (1.0 - rb.origin.y - rb.size.height) * height, rb.size.width * width, rb.size.height * height), chars[i..i + wchars.len()].iter().collect()));
+                                }
+                                i += wchars.len();
+                            } else {
+                                i += 1;
+                            }
+                        }
+                    }
+                }
+                //#endregion
+                out.push(Line { text, rect: (x, y, w, h), confidence: best.confidence(), hits });
             }
         }
         // 위에서 아래로, 왼쪽에서 오른쪽으로
