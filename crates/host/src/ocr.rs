@@ -23,6 +23,8 @@ pub struct Options {
     pub custom_words: Vec<String>,
     /// 줄 안에서 이 글을 찾아(대소문자 무시) 그 글자 구간의 상자를 함께 낸다
     pub find: Option<String>,
+    /// 찾을 때 자모 하나만 다른 한글 음절을 같은 것으로 본다(글자 읽기의 오독을 봐 준다)
+    pub loose: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -73,7 +75,14 @@ pub fn read_with(image: &[u8], width: f64, height: f64, languages: &[&str], opti
                         let wchars: Vec<char> = want.chars().collect();
                         let mut i = 0;
                         while i + wchars.len() <= lchars.len() {
-                            if lchars[i..i + wchars.len()] == wchars[..] {
+                            if options.loose {
+                                // 거의 같은 구간이 시작하는 자리로 건너뛴다(없으면 끝)
+                                match crate::fuzzy::find_from(&lchars, &wchars, i) {
+                                    Some((at, _, _)) => i = at,
+                                    None => break,
+                                }
+                            }
+                            if options.loose || lchars[i..i + wchars.len()] == wchars[..] {
                                 let start16: usize = chars[..i].iter().map(|c| c.len_utf16()).sum();
                                 let len16: usize = chars[i..i + wchars.len()].iter().map(|c| c.len_utf16()).sum();
                                 if let Ok(r) = best.boundingBoxForRange_error(objc2_foundation::NSRange::new(start16, len16)) {
