@@ -1734,7 +1734,8 @@ fn fill_fields(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Value>
     let vmx = vm.vmx.clone();
     // 게스트 클립보드는 한 번만 기억했다가 끝에 되돌린다(칸마다 되돌리면 칸당 0.3초가 더 든다)
     let before = server.agent_call(&vmx, "clipboard_get", json!({})).ok().and_then(|r| r["text"].as_str().map(|s| s.to_string()));
-    let quick = 120u64;
+    // 칸 사이에서는 화면이 가라앉기를 오래 기다리지 않는다(실측: 늘 움직이는 페이지에서 호출마다 1.5초씩 기다려 칸당 2.2초가 들었다)
+    let quick = 80u64;
     let mut done = 0usize;
     let mut failed: Option<Value> = None;
     for (i, f) in fields.iter().enumerate() {
@@ -1742,9 +1743,9 @@ fn fill_fields(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Value>
             let text = f.get("text").and_then(|v| v.as_str()).unwrap_or("");
             //#region 칸으로 간다: Tab 으로, 또는 눌러서
             if let Some(n) = f.get("tab").and_then(|v| v.as_u64()) {
-                server.agent_call(&vmx, "key", json!({ "key": "tab", "count": n, "settleMs": quick }))?;
+                server.agent_call(&vmx, "key", json!({ "key": "tab", "count": n, "settleMs": quick, "maxWaitMs": 300 }))?;
             } else {
-                let mut at = json!({ "settleMs": quick });
+                let mut at = json!({ "settleMs": quick, "maxWaitMs": 300 });
                 for k in ["x", "y", "target"] {
                     if let Some(v) = f.get(k) {
                         at[k] = v.clone();
@@ -1766,20 +1767,20 @@ fn fill_fields(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Value>
             }
             //#endregion
             if f.get("clear").and_then(|v| v.as_bool()).unwrap_or(true) {
-                server.agent_call(&vmx, "key", json!({ "key": "a", "modifiers": ["ctrl"], "settleMs": quick }))?;
+                server.agent_call(&vmx, "key", json!({ "key": "a", "modifiers": ["ctrl"], "settleMs": quick, "maxWaitMs": 300 }))?;
                 if text.is_empty() {
-                    server.agent_call(&vmx, "key", json!({ "key": "delete", "settleMs": quick }))?;
+                    server.agent_call(&vmx, "key", json!({ "key": "delete", "settleMs": quick, "maxWaitMs": 300 }))?;
                 }
             }
             if !text.is_empty() {
                 server.agent_call(&vmx, "clipboard_set", json!({ "text": text }))?;
                 std::thread::sleep(Duration::from_millis(60));
-                server.agent_call(&vmx, "key", json!({ "key": "v", "modifiers": ["ctrl"], "settleMs": quick }))?;
+                server.agent_call(&vmx, "key", json!({ "key": "v", "modifiers": ["ctrl"], "settleMs": quick, "maxWaitMs": 300 }))?;
                 // 붙여 넣는 쪽이 클립보드를 읽어 갈 틈
                 std::thread::sleep(Duration::from_millis(120));
             }
             if let Some(k) = f.get("then").and_then(|v| v.as_str()) {
-                server.agent_call(&vmx, "key", json!({ "key": k, "settleMs": quick }))?;
+                server.agent_call(&vmx, "key", json!({ "key": k, "settleMs": quick, "maxWaitMs": 300 }))?;
             }
             Ok(())
         })();
