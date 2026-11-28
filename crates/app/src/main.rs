@@ -5,6 +5,7 @@
 //!   화면(ui/)은 프레임워크 없는 HTML 과 약간의 자바스크립트다. node 는 쓰지 않는다.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use tauri::Manager;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -242,7 +243,83 @@ fn main() {
     // 지난 업데이트가 남긴 옛 번들을 치운다(새 앱이 뜬 뒤에야 지운다 — 뜨지 못했으면 옛 것이 남아 있다)
     update::cleanup_backup();
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![update_check, update_install, preflight, doctor, register_claude, vm_detail, screen, act, save_credentials])
-        .run(tauri::generate_context!())
-        .expect("the X Ware window could not be opened");
+        .invoke_handler(tauri::generate_handler![update_check, update_install, preflight, doctor, register_claude, vm_detail, screen, act, save_credentials, tray_status])
+        .setup(|app| {
+            tray_setup(app.handle())?;
+            Ok(())
+        })
+        // 닫기 버튼은 창만 숨긴다 — 앱은 메뉴 막대에서 계속 실행된다
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+                #[cfg(target_os = "macos")]
+                let _ = window.app_handle().set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("the X Ware window could not be opened")
+        .run(|app, event| {
+            // Dock 아이콘을 누르거나 앱을 다시 열면 창을 되살린다
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_window(app, None);
+            }
+            let _ = (app, event);
+        });
 }
+
+//#region 메뉴 막대 아이콘 — 창을 닫아도 남고, 메뉴에서 창 열기·페이지 이동·종료를 한다
+struct TrayStatus(tauri::menu::MenuItem<tauri::Wry>);
+
+/// 창을 다시 보이고, page 가 있으면 그 페이지로 간다
+fn show_window(app: &tauri::AppHandle, page: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        if let Some(page) = page {
+            let _ = w.eval(format!("go('{page}'); refresh();"));
+        }
+    }
+}
+
+fn tray_setup(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+    let status = MenuItemBuilder::with_id("status", "상태 확인 중…").enabled(false).build(app)?;
+    let menu = MenuBuilder::new(app)
+        .item(&status)
+        .separator()
+        .item(&MenuItemBuilder::with_id("open", "X Ware 열기").build(app)?)
+        .item(&MenuItemBuilder::with_id("doctor", "진단…").build(app)?)
+        .item(&MenuItemBuilder::with_id("vms", "가상 머신…").build(app)?)
+        .item(&MenuItemBuilder::with_id("connect", "MCP 연결…").build(app)?)
+        .item(&MenuItemBuilder::with_id("settings", "설정…").accelerator("Cmd+,").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("quit", "X Ware 종료").accelerator("Cmd+Q").build(app)?)
+        .build()?;
+    tauri::tray::TrayIconBuilder::with_id("main")
+        .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+        .icon_as_template(true)
+        .tooltip("X Ware")
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_window(app, None),
+            "quit" => app.exit(0),
+            page @ ("doctor" | "vms" | "connect" | "settings") => show_window(app, Some(page)),
+            _ => {}
+        })
+        .build(app)?;
+    app.manage(TrayStatus(status));
+    Ok(())
+}
+
+/// 화면이 점검을 마칠 때마다 메뉴 첫 줄의 상태 문구를 바꾼다
+#[tauri::command]
+fn tray_status(state: tauri::State<TrayStatus>, text: String) {
+    let _ = state.0.set_text(text);
+}
+//#endregion

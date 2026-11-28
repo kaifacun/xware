@@ -332,6 +332,9 @@ async function refresh() {
     state.pre = pre;
     state.doc = doc;
     renderHero(); renderStepper(); renderDoctor(); renderConnect(); renderSettings(); renderOverviewVm(); renderVms();
+    // 메뉴 막대 메뉴의 첫 줄 — 창을 닫아 두어도 상태를 알 수 있게
+    const bad = errorOf(state.doc) ? null : ((state.doc && state.doc.checks) || []).find((c) => c.status === 'fail');
+    invoke('tray_status', { text: errorOf(state.doc) ? '점검을 실행할 수 없음' : bad ? `조치 필요 — ${(CHECKS[bad.id] || {}).title || bad.title}` : '준비됨' }).catch(() => {});
     const vms = ((pre.status || {}).vms || []).filter((v) => v.present);
     await Promise.all(vms.map(async (v) => { state.details[v.vmx] = await invoke('vm_detail', { vm: v.vmx }); }));
     renderOverviewVm(); renderVms();
