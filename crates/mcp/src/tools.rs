@@ -819,7 +819,7 @@ fn start_vm(vmx: &str, gui: bool) -> Res<Output> {
         let opened = std::process::Command::new("/usr/bin/open").args(["-g", "-a", fusion::FUSION_APP, vmx]).status().map(|s| s.success()).unwrap_or(false);
         if opened && wait_running(60) {
             return plain(json!({ "started": true, "running": true, "window": true, "startedBy": "fusion app", "resumedFromSuspend": resumed, "warning": warning(), "elapsedMs": started.elapsed().as_millis() as u64,
-                "note": "Started by opening it in the VMware Fusion app, which shows it in a window (measured; X Ware does not check the window itself). The guest is booting now: after a boot it stops at the sign-in screen, so call vm_login next." }));
+                "note": format!("Started by opening it in the VMware Fusion app, which shows it in a window (measured; X Ware does not check the window itself). {}", if resumed { "It was resumed from suspend, so the guest is where it was left." } else { "The guest is booting now: after a boot it stops at the sign-in screen, so call vm_login next." }) }));
         }
         //#endregion
     }
@@ -831,7 +831,7 @@ fn start_vm(vmx: &str, gui: bool) -> Res<Output> {
         return Err(Fail::new("vm_start_failed", "The virtual machine did not come up within 60 s. Open VMware Fusion and start it there to see what it says (a missing disk, a prompt that needs an answer)."));
     }
     plain(json!({ "started": true, "running": true, "window": false, "startedBy": "vmrun", "resumedFromSuspend": resumed, "warning": warning(), "elapsedMs": started.elapsed().as_millis() as u64,
-        "note": if refused { Value::from("Started without a window: vmrun refused to start it with one (\"The operation is not supported\") and opening it in the VMware Fusion app did not power it on within 30 s (Fusion may be showing a prompt). The VM works the same. The guest is booting now: after a boot it stops at the sign-in screen, so call vm_login next.") } else { Value::Null } }))
+        "note": if refused { Value::from("Started without a window: vmrun refused to start it with one (\"The operation is not supported\") and opening it in the VMware Fusion app did not power it on within 30 s (Fusion may be showing a prompt). The VM works the same, but Fusion may still hold that open request: once seen, it started the VM again right after a later vm_stop, so check vm_state after stopping. The guest is booting now: after a boot it stops at the sign-in screen, so call vm_login next.") } else { Value::Null } }))
 }
 //#endregion
 

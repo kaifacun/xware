@@ -341,6 +341,8 @@ UAC 창(`vmcli` 로 Yes) → 설치 → 크롬이 떠서 「Sign in to Chrome」
 | 창 없이 도는 VM 에 창 붙이기 | 안 됐다. Dock 메뉴의 VM 이름, `open -a "VMware Fusion" <vmx>`, Fusion 을 종료했다 다시 열기 — 셋 다 창이 생기지 않았다(창 서버 목록으로 확인). Fusion 을 종료해도 VM(vmware-vmx)은 계속 돌고 에이전트도 붙어 있었다 | 이 Mac 에서 확인. 까닭은 모른다 |
 | 창이 있는 VM 에서의 X Ware | Fusion 이 창과 함께 시작한 VM 에서 doctor fix(호스트 키로 로그인, 60초에 준비 완료), 에이전트 타이핑, 호스트 키 타이핑, 캡처(9~27ms) 모두 동작 | 2026-11-28 확인. 창은 이렇게 생겼다: Fusion 에 vmx 를 열어 둔 상태에서 `vm_stop` 으로 VM 을 끄자 Fusion 이 곧바로 창과 함께 다시 시작했다(꺼진 VM 을 `open` 하면 늘 그런지는 따로 재지 않았다) |
 | 창과 함께 켜기 | `vmrun start gui` 가 거절되면 Fusion 앱으로 연다(`open -g -a`). `vm_start` 2초에 창과 함께 켜짐(`startedBy: "fusion app"`), 꺼진 상태에서 doctor fix 가 69초에 준비 완료 | 2026-11-28 확인. Fusion 이 떠 있을 때만 쟀다(꺼져 있을 때·Fusion 이 암호를 물을 때는 재지 않았다 — 30초 안에 안 켜지면 창 없이 켠다). `vm_stop` 뒤 70초 동안 VM 은 꺼진 채였다: 앞서 본 「끄자마자 다시 켜짐」은 그때 걸어 둔 `open` 요청 때문이었다. 창이 실제로 있는지는 코드가 재지 않는다 |
+| 일시 중지 뒤 Fusion 앱으로 재개 | `vm_suspend`(16초) 뒤 `vm_start` 가 Fusion 앱으로 6.5초에 재개(창 있음). 재개 뒤 `vm_type` 은 성공이라 답했으나 메모장(전경 확인됨)에 글이 들어가지 않았다 — 창 없이 켠 VM 에서 잰 「재개 뒤 호스트 키가 닿지 않는다」가 여기서도 같았다 | 2026-11-28, 한 번 봄 |
+| VM 이 둘인 라이브러리 | 앱이 다룰 VM 을 고른다(가상 머신 화면의 「이 가상 머신 선택」, 고른 적 없으면 첫 번째). 터미널은 `xware-mcp doctor --vm <이름>` | 2026-11-28 화면으로 확인(Windows + Ubuntu). Ubuntu 카드의 버튼·점검 항목은 아직 Windows 용 문구다 |
 
 시험 이음새: `XWARE_TEST_FORCE_KEYBOARD_INSTALL`(계정이 있어도 키보드로 설치), `XWARE_TEST_NO_GUEST_ACCOUNT`(계정이 없는 구성을 키체인을 건드리지 않고 본다).
 

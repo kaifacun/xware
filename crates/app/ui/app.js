@@ -65,7 +65,19 @@ const failText = (c, meta) => {
   return m.length ? `${m.join(', ')}이(가) 저장되어 있지 않습니다.` : meta.fail;
 };
 const checkOf = (id) => (state.doc && state.doc.checks || []).find((c) => c.id === id);
-const currentVm = () => ((state.pre && state.pre.status && state.pre.status.vms) || []).find((v) => v.present) || null;
+//#region 다룰 가상 머신 고르기 — 라이브러리에 VM 이 여럿이면 사용자가 고른 것, 고른 적이 없으면 첫 번째
+const SELECTED_KEY = 'xware.selectedVm';
+const selectedVmx = () => { try { return localStorage.getItem(SELECTED_KEY); } catch (e) { return null; } };
+const currentVm = () => {
+  const vms = ((state.pre && state.pre.status && state.pre.status.vms) || []).filter((v) => v.present);
+  return vms.find((v) => v.vmx === selectedVmx()) || vms[0] || null;
+};
+const vmArg = () => (currentVm() || {}).vmx || null;
+function selectVm(vmx) {
+  try { localStorage.setItem(SELECTED_KEY, vmx); } catch (e) { /* 저장하지 못해도 이번 실행에서는 아래 state 로 동작한다 */ }
+  refresh();
+}
+//#endregion
 //#endregion
 
 //#region 개요
@@ -214,7 +226,7 @@ async function runFix(button, desktopShowing) {
   state.fixing = true;
   renderHero();
   await busy(button, async () => {
-    const r = await invoke('doctor', { fix: true, desktopShowing: !!desktopShowing });
+    const r = await invoke('doctor', { fix: true, desktopShowing: !!desktopShowing, vm: vmArg() });
     state.fixing = false;
     state.doc = r;
     const done = (r.fixed || []).filter((f) => f.ok).length;
@@ -247,6 +259,8 @@ function renderVms() {
     const drv = d.sessions && !d.sessions.error ? d.sessions.driving : null;
     const act = (action, label, cls = '') => el('button', { class: `btn ${cls}`, onclick: (e) => vmAction(action, e.currentTarget, v.vmx) }, label);
     const actions = el('div', { class: 'actions' });
+    const current = (currentVm() || {}).vmx === v.vmx;
+    if (v.present && vms.filter((x) => x.present).length > 1) actions.append(current ? el('span', { class: 'chip ok' }, '선택됨') : el('button', { class: 'btn', onclick: () => selectVm(v.vmx) }, '이 가상 머신 선택'));
     if (!v.present) actions.append(el('span', { class: 'muted' }, '가상 머신 파일을 찾을 수 없습니다. 외장 디스크 연결을 확인하세요.'));
     else if (power !== 'running') actions.append(act('start', power === 'suspended' ? '재개' : '시작', 'primary'));
     else {
@@ -339,9 +353,10 @@ async function refresh() {
   if (refreshing || state.fixing) return;
   refreshing = true;
   try {
-    const [pre, doc] = await Promise.all([invoke('preflight'), invoke('doctor', { fix: false, desktopShowing: false })]);
+    // 점검은 다룰 VM 을 알아야 하므로 목록을 먼저 읽는다
+    const pre = await invoke('preflight');
     state.pre = pre;
-    state.doc = doc;
+    state.doc = await invoke('doctor', { fix: false, desktopShowing: false, vm: vmArg() });
     renderHero(); renderStepper(); renderDoctor(); renderConnect(); renderSettings(); renderOverviewVm(); renderVms();
     // 메뉴 막대 메뉴의 첫 줄 — 창을 닫아 두어도 상태를 알 수 있게
     const bad = errorOf(state.doc) ? null : ((state.doc && state.doc.checks) || []).find((c) => c.status === 'fail');

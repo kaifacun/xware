@@ -128,9 +128,14 @@ fn screen(vm: String) -> Value {
 
 /// 전체 점검. `fix` 면 자동으로 고칠 수 있는 것을 고친다 — MCP 도구 doctor 그대로다
 #[tauri::command(async)]
-fn doctor(fix: bool, desktop_showing: Option<bool>) -> Value {
+fn doctor(fix: bool, desktop_showing: Option<bool>, vm: Option<String>) -> Value {
     // desktop_showing: 사람이 화면에서 Windows 바탕 화면을 보고 「키보드로 설치」를 눌렀을 때만 true
-    call_tool("doctor", &json!({ "fix": fix, "desktopShowing": desktop_showing.unwrap_or(false) }), None)
+    // vm: 라이브러리에 VM 이 여럿일 때 화면에서 고른 것. 없으면 서버가 하나뿐인 VM 을 고른다
+    let mut a = json!({ "fix": fix, "desktopShowing": desktop_showing.unwrap_or(false) });
+    if let Some(vm) = vm {
+        a["vm"] = vm.into();
+    }
+    call_tool("doctor", &a, None)
 }
 
 fn claude_cli() -> Option<PathBuf> {

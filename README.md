@@ -101,6 +101,7 @@ The release layout is the one Side X uses: a public storage bucket holding `feed
    ```sh
    xware-mcp doctor          # what is missing, and how to fix it
    xware-mcp doctor --fix    # also start the VM, sign in, install the guest agent
+   xware-mcp doctor --vm "Windows 11"   # when the Fusion library holds more than one VM
    ```
    It tells you exactly what a person has to do (install Fusion, create a Windows VM, store credentials) and does the rest.
 3. **Credentials** go in the macOS keychain (service `xware`) through the app, or with the commands the doctor prints. Environment variables and a dotenv file also work (see [`.env.example`](.env.example)). They are never returned by a tool or written to a log.

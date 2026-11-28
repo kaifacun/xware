@@ -70,11 +70,16 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("hub") {
         xware_host::hub::serve();
     }
-    //#region `xware-mcp doctor [--fix] [--json]` — 사람이 터미널에서 돌리는 점검
+    //#region `xware-mcp doctor [--fix] [--json] [--vm <이름>]` — 사람이 터미널에서 돌리는 점검
     if std::env::args().nth(1).as_deref() == Some("doctor") {
         let flags: Vec<String> = std::env::args().skip(2).collect();
         let mut server = Server { session: session_name(), hub: None };
-        let out = match tools::call(&mut server, "doctor", json!({ "fix": flags.iter().any(|f| f == "--fix") })) {
+        // `--vm <이름 또는 .vmx 경로>`: 라이브러리에 VM 이 여럿일 때
+        let mut args = json!({ "fix": flags.iter().any(|f| f == "--fix") });
+        if let Some(vm) = flags.iter().position(|f| f == "--vm").and_then(|i| flags.get(i + 1)) {
+            args["vm"] = vm.clone().into();
+        }
+        let out = match tools::call(&mut server, "doctor", args) {
             Ok(o) => o.result,
             Err(Fail { code, message }) => {
                 eprintln!("doctor could not run: {code}: {message}");
