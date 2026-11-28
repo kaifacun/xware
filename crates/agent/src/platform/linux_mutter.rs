@@ -73,7 +73,16 @@ impl Eyes {
         if w <= 0 || h <= 0 {
             return None;
         }
-        let mut child = std::process::Command::new("gst-launch-1.0")
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("gst-launch-1.0");
+        // 에이전트가 죽으면(업데이트·강제 종료) 이 자식도 함께 죽게 한다 — 실측: 에이전트를 바꿀 때마다 gst-launch 가 하나씩 남았다
+        unsafe {
+            command.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
+        let mut child = command
             .args(["-q", "pipewiresrc", &format!("path={node}"), "do-timestamp=true", "!", "videoconvert", "!", &format!("video/x-raw,format=BGRx,width={w},height={h}"), "!", "fdsink", "fd=1", "sync=false"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -138,7 +147,11 @@ impl MutterDesktop {
         let sc: OwnedObjectPath = self.conn.call_method(Some(SC), SC_PATH, Some(SC), "CreateSession", &(opts,)).map_err(derr)?.body().deserialize().map_err(derr)?;
         // 절대 좌표 포인터는 「어느 화면 위의 좌표인가」를 스트림으로 말한다. 빈 이름 = 주 모니터
         let mut rec: HashMap<&str, ZValue> = HashMap::new();
-        rec.insert("cursor-mode", ZValue::from(1u32));
+        // 포인터를 그림에 넣지 않는다(0 = hidden). 넣으라(1 = embedded)고 하면 Mutter 가 하드웨어 커서를 끄고 화면에 직접 그리는데,
+        //   그 상태에서 가상 포인터를 한 번 움직이면 VMware Fusion 이 실제 마우스를 게스트에 더 보내지 않는다
+        //   (실측: USB 인터럽트 0. 사람이 Fusion 창에서 마우스를 쓸 수 없게 된다. 세션을 닫아야 풀렸다)
+        let cursor_mode: u32 = std::env::var("XWARE_TEST_CURSOR_MODE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        rec.insert("cursor-mode", ZValue::from(cursor_mode));
         let stream: OwnedObjectPath = self.conn.call_method(Some(SC), sc.as_str(), Some(SC_SESSION), "RecordMonitor", &("", rec)).map_err(derr)?.body().deserialize().map_err(derr)?;
         //#region 눈 — 스트림이 PipeWire 에 올라오면 알려 주는 신호를 Start 전에 듣기 시작한다
         let (tx, rx) = std::sync::mpsc::channel::<u32>();
