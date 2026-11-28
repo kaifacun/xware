@@ -1479,8 +1479,10 @@ fn select_text(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Value>
             log.push(format!("end extended by {missing}"));
         } else {
             // 앞이 어긋났다(앞에 글자가 더 붙었거나 빠졌다) → 시작점을 글자 폭만큼 옮겨 다시 고른다
+            // 옮기는 폭은 고칠 때마다 반으로 줄인다 — 같은 폭으로 오가면 한 글자를 사이에 두고 넘나들기만 한다(실측: 339 → 330 → 339)
             let lead_extra = got.len() > want.len() && got.ends_with(&want);
-            start_x += if lead_extra { (char_w * 0.6).round() as i64 } else { -(char_w * 0.6).round() as i64 };
+            let step = ((char_w * 0.6) / (1u32 << (corrections - 1).min(3)) as f64).round().max(2.0) as i64;
+            start_x += if lead_extra { step } else { -step };
             place(server, start_x, end_x)?;
             log.push(format!("start moved to x {start_x}"));
         }
