@@ -108,7 +108,7 @@ const TOOLS: &[Tool] = &[
         name: "scene",
         title: "Numbered targets of a window",
         description: "The fastest way to know what can be clicked and exactly where. It returns the clickable and typeable controls of the foreground window (or the window you name) as numbered targets, top to bottom and left to right, each with role, name and the exact screen coordinates of its centre (x, y) plus its size, along with the window rectangle, the screen size and a scene number. Then act by number: click with target and scene, no coordinate reading and no arithmetic. Pass marks true to also get a picture of the window with those numbers drawn on it, so you can match what you see to a number. Each target is a row [n, role, name, x, y], with focused or password appended when it applies. A scene goes stale when a newer scene is taken, when the window moves or resizes, or when its content changes (clicking one item in Settings replaces the whole page while the window stays put): before clicking by number the agent checks that the control at that spot still has the role and name the scene recorded, and if not it clicks nothing and fails with scene_stale saying what is there now. So take a new scene after anything that changes the page (any gesture with targets true hands you one). The numbers come from the accessibility tree, so this is only as good as the app: when targets is empty the window exposes nothing (custom-drawn apps and games), which does not mean there is nothing to click; fall back to screenshot and coordinates. Disabled controls and controls scrolled out of view are not listed. Text recognition for such windows is not available yet.",
-        schema: || schema(json!({ "ocr": { "type": "boolean", "default": false, "description": "Also read the window's picture with OCR and add each line of visible text as a numbered target with role text. Use it when the window exposes few or no controls (games, custom-drawn apps, remote desktops, pictures of text). Costs the OCR time; positions are measured, letters can be wrong." }, "window": { "type": "integer", "description": "A window handle from the windows tool. Omit for the foreground window." }, "query": { "type": "string", "description": "Keep only targets whose role or name contains every word." }, "maxTargets": { "type": "integer", "minimum": 1, "maximum": 300, "default": 60 }, "marks": { "type": "boolean", "default": false } }), &[]),
+        schema: || schema(json!({ "exact": { "type": "boolean", "default": false, "description": "Linux guests: read the letters as seen, without dictionary correction. Use for names, codes and numbers." }, "expect": { "type": "array", "items": { "type": "string" }, "description": "Linux guests: words likely to appear (for example the names you are looking for); helps the recognizer choose them. Ignored with exact." }, "verify": { "type": "boolean", "default": false, "description": "Linux guests: read twice (with and without dictionary correction) and add agrees to each line." }, "ocr": { "type": "boolean", "default": false, "description": "Also read the window's picture with OCR and add each line of visible text as a numbered target with role text. Use it when the window exposes few or no controls (games, custom-drawn apps, remote desktops, pictures of text). Costs the OCR time; positions are measured, letters can be wrong." }, "window": { "type": "integer", "description": "A window handle from the windows tool. Omit for the foreground window." }, "query": { "type": "string", "description": "Keep only targets whose role or name contains every word." }, "maxTargets": { "type": "integer", "minimum": 1, "maximum": 300, "default": 60 }, "marks": { "type": "boolean", "default": false } }), &[]),
     },
     Tool {
         name: "wait_for",
@@ -159,7 +159,7 @@ const TOOLS: &[Tool] = &[
         schema: || schema(merge(json!({ "window": { "type": "integer", "description": "A window handle from the windows tool." }, "action": { "type": "string", "enum": ["front", "move", "minimize", "maximize", "restore", "close"] }, "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer", "minimum": 1 }, "h": { "type": "integer", "minimum": 1 } }), after_props()), &["window", "action"]),
     },
     //#region 접근성이 못 닿는 곳과 손 밖의 일
-    Tool { name: "read_text", title: "Read text off the screen (OCR)", description: "Read the text visible in a region, a window, or the whole screen with the OCR that ships in Windows, and get each line with the screen coordinates of its centre, ready for click. This is the way into windows that expose nothing through accessibility. With query, only lines containing it come back and x, y point at the matching words themselves. Small areas (under a megapixel) are enlarged before reading. It reads only the languages listed in languages; text in another language comes out wrong or empty. Reading a full 2152x1352 screen takes a few hundred ms.", schema: || schema(json!({ "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "window": { "description": "\"foreground\" or a window handle. Not together with region." }, "query": { "type": "string" }, "language": { "type": "string", "description": "Recognizer language tag such as ko or en-US, one of languages. Omit for the user's language. One language per read: read Korean text with ko." } }), &[]) },
+    Tool { name: "read_text", title: "Read text off the screen (OCR)", description: "Read the text visible in a region, a window, or the whole screen with the OCR that ships in Windows, and get each line with the screen coordinates of its centre, ready for click. This is the way into windows that expose nothing through accessibility. With query, only lines containing it come back and x, y point at the matching words themselves. Small areas (under a megapixel) are enlarged before reading. It reads only the languages listed in languages; text in another language comes out wrong or empty. Reading a full 2152x1352 screen takes a few hundred ms.", schema: || schema(json!({ "exact": { "type": "boolean", "default": false, "description": "Linux guests: read the letters as seen, without dictionary correction. Use for names, codes and numbers." }, "expect": { "type": "array", "items": { "type": "string" }, "description": "Linux guests: words likely to appear (for example the names you are looking for); helps the recognizer choose them. Ignored with exact." }, "verify": { "type": "boolean", "default": false, "description": "Linux guests: read twice (with and without dictionary correction) and add agrees to each line." }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "window": { "description": "\"foreground\" or a window handle. Not together with region." }, "query": { "type": "string" }, "language": { "type": "string", "description": "Recognizer language tag such as ko or en-US, one of languages. Omit for the user's language. One language per read: read Korean text with ko." } }), &[]) },
     Tool { name: "clipboard_get", title: "Read the clipboard", description: "Return the text on the guest's clipboard, or null when it holds no text. Pair it with press_key c + ctrl to read a selection exactly, which is more reliable than reading it off a picture. The clipboard may hold something the user copied: read it when the task needs it.", schema: || schema(json!({}), &[]) },
     Tool { name: "paste_text", title: "Paste text", description: "Put text into whatever has keyboard focus by pasting it: the fastest way to enter anything longer than a few words, and exact for Korean and other non-Latin text in any app. One call puts the text on the guest's clipboard, presses the paste shortcut and then puts the previous clipboard text back. It takes a fraction of a second whatever the length (type_text takes tens of milliseconds a character). Use type_text instead when the target reacts to each keystroke (search-as-you-type, games, password fields that refuse pasting) and for short text. terminal true pastes with Ctrl+Shift+V, which Linux terminals need. A newline in the text is pasted as a newline, so in a chat box or a shell it may send or run what you pasted: check where the focus is. Sent, not confirmed: look at the screen.", schema: || schema(merge(json!({ "text": { "type": "string", "maxLength": 200000 }, "terminal": { "type": "boolean", "default": false, "description": "Paste with Ctrl+Shift+V (Linux terminals)." }, "restoreClipboard": { "type": "boolean", "default": true } }), after_props()), &["text"]) },
     Tool { name: "clipboard_set", title: "Set the clipboard", description: "Put text on the guest's clipboard, replacing what was there. Followed by press_key v + ctrl this pastes long or non-Latin text in one step, much faster than type_text.", schema: || schema(json!({ "text": { "type": "string", "maxLength": 200000 } }), &["text"]) },
@@ -1397,14 +1397,19 @@ fn linux_frame(server: &mut Server, vm: &fusion::Vm, region: Option<&Value>) -> 
     }
 }
 
+fn reading_note(exact: bool, verify: bool, expected: usize) -> Value {
+    json!({ "dictionaryCorrection": !exact, "expectedWords": expected, "verified": verify,
+        "agrees": if verify { Value::from("true when a second reading (with dictionary correction switched the other way) gave exactly the same text at that place; false means the two readings differ, so look at that line in a picture") } else { Value::Null } })
+}
+
 /// 글자 읽기를 새 프로세스에서 한다(`xware-mcp ocr --json …`). 그림은 임시 파일로 넘기고 곧 지운다
-fn ocr_in_child(data_base64: &str, w: f64, h: f64, languages: &[&str]) -> Res<Vec<xware_host::ocr::Line>> {
+fn ocr_in_child(data_base64: &str, w: f64, h: f64, languages: &[&str], options: &xware_host::ocr::Options) -> Res<Vec<xware_host::ocr::Line>> {
     let fail = |m: String| Fail::new("ocr_failed", m);
     let bytes = base64_decode(data_base64).ok_or_else(|| fail("the picture could not be decoded".into()))?;
     let path = std::env::temp_dir().join(format!("xware-ocr-{}-{}.img", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
     std::fs::write(&path, bytes).map_err(|e| fail(e.to_string()))?;
     let exe = std::env::current_exe().map_err(|e| fail(e.to_string()))?;
-    let out = std::process::Command::new(exe).args(["ocr", "--json", &path.to_string_lossy(), &w.to_string(), &h.to_string(), &languages.join(",")]).output();
+    let out = std::process::Command::new(exe).args(["ocr", "--json", &path.to_string_lossy(), &w.to_string(), &h.to_string(), &languages.join(","), &json!({ "noCorrection": options.no_correction, "customWords": options.custom_words }).to_string()]).output();
     let _ = std::fs::remove_file(&path);
     let out = out.map_err(|e| fail(e.to_string()))?;
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| fail(format!("the helper process gave no answer: {e}")))?;
@@ -1444,12 +1449,29 @@ fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) ->
     //   구성이 바뀔 때마다 모델 준비에 15~18초가 다시 들었다. 그래서 부르는 쪽의 language 는 받되 구성은 바꾸지 않는다
     let _ = language;
     let languages: Vec<&str> = vec!["ko-KR", "en-US"];
-    let lines = match xware_host::ocr::read_base64(&data, iw, ih, &languages) {
-        Ok(l) => l,
-        // 실측(2026-11-28): 새로 설치된 프로그램이 Vision 을 처음 쓸 때(모델 준비에 약 15초) 그 프로세스의 **그다음 읽기들이 곧바로 실패**했다
-        //   (CRImageReaderError 1). 새 프로세스에서는 된다 — 그래서 실패하면 제 자식으로 한 번 더 읽는다
-        Err(first) => ocr_in_child(&data, iw, ih, &languages).map_err(|_| first)?,
+    //#region 읽는 방식 — exact: 사전 교정을 끈다(이름·코드). expect: 나올 법한 낱말(명단). verify: 교정을 켠 것과 끈 것을 둘 다 읽어 서로 같은지 본다
+    let exact = args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
+    let verify = args.get("verify").and_then(|v| v.as_bool()).unwrap_or(false);
+    let expect: Vec<String> = args.get("expect").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).take(500).collect()).unwrap_or_default();
+    let options = xware_host::ocr::Options { no_correction: exact, custom_words: expect.clone() };
+    let read_once = |o: &xware_host::ocr::Options| -> Res<Vec<xware_host::ocr::Line>> {
+        match xware_host::ocr::read_base64(&data, iw, ih, &languages, o) {
+            Ok(l) => Ok(l),
+            // 실측(2026-11-28): 새로 설치된 프로그램이 Vision 을 처음 쓸 때(모델 준비에 약 15초) 그 프로세스의 **그다음 읽기들이 곧바로 실패**했다
+            //   (CRImageReaderError 1). 새 프로세스에서는 된다 — 그래서 실패하면 제 자식으로 한 번 더 읽는다
+            Err(first) => ocr_in_child(&data, iw, ih, &languages, o).map_err(|_| first),
+        }
     };
+    let lines = read_once(&options)?;
+    // 다른 방식으로 한 번 더 읽은 것. 같은 자리의 줄이 같은 글이면 「agrees」
+    let second = if verify { Some(read_once(&xware_host::ocr::Options { no_correction: !exact, custom_words: expect.clone() })?) } else { None };
+    let agrees = |l: &xware_host::ocr::Line| -> Option<bool> {
+        let other = second.as_ref()?;
+        let (cx, cy) = (l.rect.0 + l.rect.2 / 2.0, l.rect.1 + l.rect.3 / 2.0);
+        let hit = other.iter().find(|o| cx >= o.rect.0 && cx <= o.rect.0 + o.rect.2 && cy >= o.rect.1 && cy <= o.rect.1 + o.rect.3);
+        Some(hit.map(|o| o.text == l.text).unwrap_or(false))
+    };
+    //#endregion
     let words: Vec<String> = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
     let (sx, sy) = (rw / iw, rh / ih);
     let mut rows: Vec<Value> = Vec::new();
@@ -1463,19 +1485,27 @@ fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) ->
         let (x, y, w, h) = (rx + l.rect.0 * sx, ry + l.rect.1 * sy, l.rect.2 * sx, l.rect.3 * sy);
         let (cx, cy) = ((x + w / 2.0).round() as i64, (y + h / 2.0).round() as i64);
         if name == "scene" {
-            rows.push(json!([rows.len() + 1, "text", l.text, cx, cy, (l.confidence as f64 * 100.0).round() / 100.0]));
+            let mut row = vec![json!(rows.len() + 1), json!("text"), json!(l.text), json!(cx), json!(cy), json!((l.confidence as f64 * 100.0).round() / 100.0)];
+            if let Some(a) = agrees(&l) {
+                row.push(a.into());
+            }
+            rows.push(Value::Array(row));
             points.push((cx, cy));
         } else {
-            rows.push(json!([l.text, cx, cy, w.round() as i64, h.round() as i64, (l.confidence as f64 * 100.0).round() / 100.0]));
+            let mut row = vec![json!(l.text), json!(cx), json!(cy), json!(w.round() as i64), json!(h.round() as i64), json!((l.confidence as f64 * 100.0).round() / 100.0)];
+            if let Some(a) = agrees(&l) {
+                row.push(a.into());
+            }
+            rows.push(Value::Array(row));
         }
     }
     let elapsed = started.elapsed().as_millis() as u64;
     if name == "read_text" {
         return plain(json!({
             "region": { "x": rx as i64, "y": ry as i64, "w": rw as i64, "h": rh as i64 },
-            "lineColumns": ["text", "x", "y", "w", "h", "confidence"], "lines": rows, "counts": { "lines": total, "listed": rows.len() },
+            "lineColumns": if verify { json!(["text", "x", "y", "w", "h", "confidence", "agrees"]) } else { json!(["text", "x", "y", "w", "h", "confidence"]) }, "reading": reading_note(exact, verify, expect.len()), "lines": rows, "counts": { "lines": total, "listed": rows.len() },
             "language": languages.join("+"), "readBy": "macOS Vision on this Mac", "pictureFrom": source, "elapsedMs": elapsed,
-            "note": "Read by OCR on the Mac from a picture of the guest screen: letters can be wrong (l/I/1, O/0), and an icon next to a word is sometimes read as a stray letter in front of it. confidence is the recognizer's own 0 to 1 score for the line: 1.0 lines are usually exact, treat lower ones as doubtful and do not act on a name you matched from a doubtful line without checking the picture. x and y are the centre in screen pixels, ready for click.",
+            "note": "Read by OCR on the Mac from a picture of the guest screen: letters can be wrong (l/I/1, O/0), and an icon next to a word is sometimes read as a stray letter in front of it. confidence is the recognizer's own score and is coarse: it comes in three steps (0.3, 0.5, 1.0), correct Korean lines often get 0.5 and wrong lines sometimes get 1.0 (measured), so it is NOT a filter for names. For names and other text that must be exact: pass exact true (no dictionary correction, which otherwise rewrites words it does not know), pass expect with the names you are looking for, pass verify true to read twice and get agrees per line, and before anything that cannot be undone look at that line with screenshot and a region. x and y are the centre in screen pixels, ready for click.",
         }));
     }
     // scene: 번호를 기억해 둔다. 새 scene 이 앞의 것을 낡게 한다
@@ -1483,10 +1513,10 @@ fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) ->
     server.host_scenes.insert(vm.vmx.clone(), (id, points));
     plain(json!({
         "scene": id, "window": null, "screen": { "x": rx as i64, "y": ry as i64, "w": rw as i64, "h": rh as i64 },
-        "targetColumns": ["n", "role", "name", "x", "y", "confidence"], "targets": rows, "counts": { "textLines": total, "listed": rows.len() },
+        "targetColumns": if verify { json!(["n", "role", "name", "x", "y", "confidence", "agrees"]) } else { json!(["n", "role", "name", "x", "y", "confidence"]) }, "reading": reading_note(exact, verify, expect.len()), "targets": rows, "counts": { "textLines": total, "listed": rows.len() },
         "ocr": { "language": languages.join("+"), "readBy": "macOS Vision on this Mac", "pictureFrom": source },
         "elapsedMs": elapsed,
-        "note": "Linux guest: there is no accessibility tree, so every target is a line of visible text read by OCR (role text). Letters can be wrong, positions are measured. confidence (0 to 1) is the recognizer's score for the line: before an action that cannot be undone, do not trust a name matched from a line below 1.0 without looking at the picture. Things without text (icons, image buttons, empty fields) are not listed: find those in a screenshot and click by coordinates. The scene goes stale when the screen changes: take a new one after scrolling or opening something.",
+        "note": "Linux guest: there is no accessibility tree, so every target is a line of visible text read by OCR (role text). Letters can be wrong, positions are measured. confidence is coarse (0.3, 0.5 or 1.0; correct Korean lines often get 0.5 and wrong lines sometimes get 1.0), so it is not a filter for names: use exact, expect and verify (see read_text), and before an action that cannot be undone look at that line with screenshot and a region. Things without text (icons, image buttons, empty fields) are not listed: find those in a screenshot and click by coordinates. The scene goes stale when the screen changes: take a new one after scrolling or opening something.",
     }))
 }
 

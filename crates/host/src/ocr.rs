@@ -12,8 +12,22 @@ pub struct Line {
     pub confidence: f32,
 }
 
+/// 읽는 방식. 기본은 언어 교정을 켠다(낱말을 사전에 맞춰 고친다 — 문장에는 이롭고 이름에는 해로울 수 있다)
+#[derive(Clone, Default)]
+pub struct Options {
+    /// 언어 교정을 끈다: 본 글자를 그대로 낸다(사람 이름·코드·상품 번호처럼 사전에 없는 글)
+    pub no_correction: bool,
+    /// 나올 법한 낱말들(이름 명단 등). 교정이 켜져 있을 때만 쓰인다
+    pub custom_words: Vec<String>,
+}
+
 #[cfg(target_os = "macos")]
 pub fn read(image: &[u8], width: f64, height: f64, languages: &[&str]) -> Res<Vec<Line>> {
+    read_with(image, width, height, languages, &Options::default())
+}
+
+#[cfg(target_os = "macos")]
+pub fn read_with(image: &[u8], width: f64, height: f64, languages: &[&str], options: &Options) -> Res<Vec<Line>> {
     use objc2::rc::Retained;
     use objc2::AnyThread;
     use objc2_foundation::{NSArray, NSData, NSDictionary, NSString};
@@ -25,7 +39,11 @@ pub fn read(image: &[u8], width: f64, height: f64, languages: &[&str]) -> Res<Ve
         let handler = VNImageRequestHandler::initWithData_options(VNImageRequestHandler::alloc(), &data, &NSDictionary::new());
         let request = VNRecognizeTextRequest::new();
         request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-        request.setUsesLanguageCorrection(true);
+        request.setUsesLanguageCorrection(!options.no_correction);
+        if !options.custom_words.is_empty() && !options.no_correction {
+            let words: Vec<Retained<NSString>> = options.custom_words.iter().map(|w| NSString::from_str(w)).collect();
+            request.setCustomWords(&NSArray::from_retained_slice(&words));
+        }
         let langs: Vec<Retained<NSString>> = languages.iter().map(|l| NSString::from_str(l)).collect();
         request.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
         let as_request: Retained<VNRequest> = Retained::into_super(Retained::into_super(request.clone()));
@@ -49,10 +67,15 @@ pub fn read(image: &[u8], width: f64, height: f64, languages: &[&str]) -> Res<Ve
 }
 
 /// base64 로 온 그림을 읽는다(에이전트와 호스트 캡처가 그렇게 준다)
-pub fn read_base64(image_base64: &str, width: f64, height: f64, languages: &[&str]) -> Res<Vec<Line>> {
+pub fn read_base64(image_base64: &str, width: f64, height: f64, languages: &[&str], options: &Options) -> Res<Vec<Line>> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(image_base64.trim()).map_err(|e| Fail::new("ocr_failed", format!("the picture could not be decoded: {e}")))?;
-    read(&bytes, width, height, languages)
+    read_with(&bytes, width, height, languages, options)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read_with(_image: &[u8], _width: f64, _height: f64, _languages: &[&str], _options: &Options) -> Res<Vec<Line>> {
+    Err(Fail::new("unsupported", "Reading text on the host needs macOS."))
 }
 
 #[cfg(not(target_os = "macos"))]

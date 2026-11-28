@@ -79,7 +79,10 @@ fn main() {
             let bytes = std::fs::read(a.get(1).cloned().unwrap_or_default()).unwrap_or_default();
             let (w, h) = (a.get(2).and_then(|v| v.parse().ok()).unwrap_or(1.0), a.get(3).and_then(|v| v.parse().ok()).unwrap_or(1.0));
             let langs: Vec<&str> = a.get(4).map(|l| l.split(',').collect()).unwrap_or_else(|| vec!["ko-KR", "en-US"]);
-            match xware_host::ocr::read(&bytes, w, h, &langs) {
+            // 다섯째 인자: 읽는 방식(JSON) — {"noCorrection":bool,"customWords":[…]}
+            let o: Value = a.get(5).and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
+            let options = xware_host::ocr::Options { no_correction: o["noCorrection"].as_bool().unwrap_or(false), custom_words: o["customWords"].as_array().map(|w| w.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default() };
+            match xware_host::ocr::read_with(&bytes, w, h, &langs, &options) {
                 Ok(lines) => println!("{}", json!({ "lines": lines.iter().map(|l| json!([l.text, l.rect.0, l.rect.1, l.rect.2, l.rect.3, l.confidence])).collect::<Vec<_>>() })),
                 Err(e) => println!("{}", json!({ "error": e.code, "message": e.message })),
             }
