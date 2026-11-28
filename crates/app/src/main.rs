@@ -370,6 +370,25 @@ fn viewer_input(vm: String, op: String, mut args: Value) -> Value {
         // 게스트 에이전트가 볼 수 없는 화면(로그인·잠금·UAC)에서는 호스트 키보드로 보낸다. 마우스는 없다
         "host_type" => call_tool("vm_type", &json!({ "vm": vm, "text": args["text"] }), None),
         "host_key" => call_tool("vm_key", &json!({ "vm": vm, "keys": [args["combo"]] }), None),
+        // Mac 에서 복사한 글을 게스트에 붙여 넣는다: 게스트 클립보드에 넣고 Ctrl+V. (게스트의 이전 클립보드는 되돌리지 않는다 — 사람이 「복사해서 붙여넣기」를 한 것이므로 클립보드에 그 글이 남는 것이 맞다)
+        "paste" => {
+            let r = hub_call(&INPUT_HUB, &vm, "clipboard_set", json!({ "text": args["text"] }));
+            if r.get("error").is_some() {
+                return r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            hub_call(&INPUT_HUB, &vm, "key", json!({ "key": "v", "modifiers": ["ctrl"], "settleMs": 0 }))
+        }
+        // 게스트에서 복사한 글을 Mac 으로 가져온다: Ctrl+C 를 보내고 게스트 클립보드를 읽는다
+        "copy" => {
+            let r = hub_call(&INPUT_HUB, &vm, "key", json!({ "key": "c", "modifiers": ["ctrl"], "settleMs": 0 }));
+            if r.get("error").is_some() {
+                return r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            hub_call(&INPUT_HUB, &vm, "clipboard_get", json!({}))
+        }
+        "copy_read" => hub_call(&INPUT_HUB, &vm, "clipboard_get", json!({})),
         "release" => hub_call(&INPUT_HUB, &vm, "release", json!({})),
         other => json!({ "error": "unknown_op", "message": other }),
     }

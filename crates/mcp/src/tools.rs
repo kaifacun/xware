@@ -27,9 +27,9 @@ ONE COORDINATE SPACE: every x and y is in physical pixels of the guest screen, o
 WORK FAST, one decision per step: (1) call scene to get the numbered targets of the window in front with exact coordinates, and act by number (click with target and scene) instead of estimating positions from a picture, which is slow and error-prone; (2) every gesture already watches the screen until it settles and returns after (what changed, which windows opened, what is in front), so do not take a separate screenshot after each gesture and never insert a fixed delay; pass targets true on a gesture to receive the next scene in the same result, and see true when you need to look at what changed; (3) when a gesture starts something (a program, a dialog, a page) pass until on that gesture so the same call waits for it, with fresh true to insist on a window that was not there before; for anything longer (an install, a download) call wait_for, which returns the moment the condition holds; (4) when you do need a picture, capture the foreground window or a region, not the whole screen. scene and observe read the accessibility tree and are shortcuts, never requirements: custom-drawn apps (games, some installers) expose little or nothing, and every gesture works from a coordinate alone. \
 A gesture result tells you what was sent and what changed on screen, not what the app meant by it. \
 The guest has one mouse and one keyboard. If another session is driving, a gesture fails with desktop_busy and names that session; looking is always allowed. Call release when you finish so others need not wait out the idle time. \
-agent_install plants or updates that agent through vmrun; desktop tools fail with agent_not_installed or agent_not_connected until it has called in. When a window exposes nothing to scene (games, custom-drawn apps), use scene with ocr true or read_text: the visible text comes back with exact coordinates. clipboard_set then ctrl+v pastes long text at once; ctrl+c then clipboard_get reads a selection exactly. launch opens a program, document or URL directly; file_put and file_get move files; record_start records the screen. \
+ENTERING TEXT: for more than a few words, and for any Korean or other non-Latin text, use paste_text (instant, exact); use type_text for short text and where each keystroke matters. agent_install plants or updates that agent through vmrun; desktop tools fail with agent_not_installed or agent_not_connected until it has called in. When a window exposes nothing to scene (games, custom-drawn apps), use scene with ocr true or read_text: the visible text comes back with exact coordinates. clipboard_set then ctrl+v pastes long text at once; ctrl+c then clipboard_get reads a selection exactly. launch opens a program, document or URL directly; file_put and file_get move files; record_start records the screen. \
 THE SECURE DESKTOP: a UAC consent prompt, the lock screen and the sign-in screen are outside the agent: it can neither see nor click them, and a gesture that raises one reports that the screen could not be captured. screenshot then returns a picture taken from outside the VM instead. Look at it, then answer with vm_key (alt+y for Yes, alt+n for No on a UAC prompt; there is no mouse there), or vm_login at the sign-in screen after a reboot. Never answer a prompt you have not looked at. \
-LINUX GUESTS (GNOME on Wayland, ARM64): click, hover, scroll, drag, type_text, press_key and launch work as on Windows, and screenshot comes from the agent (fast) with the Mac as a fallback. There is no accessibility tree there, so scene and read_text work differently: X Ware takes a picture of the guest screen and reads its text on the Mac (OCR, Korean and English, about half a second; the very first use after an install or update can take 15 to 20 seconds). scene returns every visible line of text as a numbered target with exact screen coordinates, and click with target and scene presses it, so prefer that to estimating positions from a picture. Things without text (icons, image-only buttons, empty fields) are not in a scene: locate those in a screenshot. clipboard_get and clipboard_set work; type_text enters Korean and other non-Latin text by pasting it (the clipboard is put back), which does not work in a terminal. windows, window_set, observe and recording are not available on Linux. Its agent is installed by typing one command into a terminal (agent_install with desktopShowing true once you have seen the desktop), vm_login types the stored password when you have seen the sign-in screen (atSignInScreen true), and vm_suspend is refused because that guest does not come back from a suspend. Other guest systems have no agent. \
+LINUX GUESTS (GNOME on Wayland, ARM64): click, hover, scroll, drag, type_text, press_key and launch work as on Windows, and screenshot comes from the agent (fast) with the Mac as a fallback. There is no accessibility tree there, so scene and read_text work differently: X Ware takes a picture of the guest screen and reads its text on the Mac (OCR, Korean and English, about half a second; the very first use after an install or update can take 15 to 20 seconds). scene returns every visible line of text as a numbered target with exact screen coordinates, and click with target and scene presses it, so prefer that to estimating positions from a picture. Each line carries the recognizer's confidence (0 to 1). wait_for text and until text also read the screen by OCR there; wait_for window and process are not available. Things without text (icons, image-only buttons, empty fields) are not in a scene: locate those in a screenshot. clipboard_get and clipboard_set work; type_text enters Korean and other non-Latin text by pasting it (the clipboard is put back), which does not work in a terminal. windows, window_set, observe and recording are not available on Linux. Its agent is installed by typing one command into a terminal (agent_install with desktopShowing true once you have seen the desktop), vm_login types the stored password when you have seen the sign-in screen (atSignInScreen true), and vm_suspend is refused because that guest does not come back from a suspend. Other guest systems have no agent. \
 Snapshots are the safety net: snapshot_create before installing or reconfiguring, snapshot_revert to go back. A revert discards everything in the guest since that snapshot, for everyone using that VM, and cannot be undone.";
 
 //#region 인자 스키마 조각
@@ -161,6 +161,7 @@ const TOOLS: &[Tool] = &[
     //#region 접근성이 못 닿는 곳과 손 밖의 일
     Tool { name: "read_text", title: "Read text off the screen (OCR)", description: "Read the text visible in a region, a window, or the whole screen with the OCR that ships in Windows, and get each line with the screen coordinates of its centre, ready for click. This is the way into windows that expose nothing through accessibility. With query, only lines containing it come back and x, y point at the matching words themselves. Small areas (under a megapixel) are enlarged before reading. It reads only the languages listed in languages; text in another language comes out wrong or empty. Reading a full 2152x1352 screen takes a few hundred ms.", schema: || schema(json!({ "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "window": { "description": "\"foreground\" or a window handle. Not together with region." }, "query": { "type": "string" }, "language": { "type": "string", "description": "Recognizer language tag such as ko or en-US, one of languages. Omit for the user's language. One language per read: read Korean text with ko." } }), &[]) },
     Tool { name: "clipboard_get", title: "Read the clipboard", description: "Return the text on the guest's clipboard, or null when it holds no text. Pair it with press_key c + ctrl to read a selection exactly, which is more reliable than reading it off a picture. The clipboard may hold something the user copied: read it when the task needs it.", schema: || schema(json!({}), &[]) },
+    Tool { name: "paste_text", title: "Paste text", description: "Put text into whatever has keyboard focus by pasting it: the fastest way to enter anything longer than a few words, and exact for Korean and other non-Latin text in any app. One call puts the text on the guest's clipboard, presses the paste shortcut and then puts the previous clipboard text back. It takes a fraction of a second whatever the length (type_text takes tens of milliseconds a character). Use type_text instead when the target reacts to each keystroke (search-as-you-type, games, password fields that refuse pasting) and for short text. terminal true pastes with Ctrl+Shift+V, which Linux terminals need. A newline in the text is pasted as a newline, so in a chat box or a shell it may send or run what you pasted: check where the focus is. Sent, not confirmed: look at the screen.", schema: || schema(merge(json!({ "text": { "type": "string", "maxLength": 200000 }, "terminal": { "type": "boolean", "default": false, "description": "Paste with Ctrl+Shift+V (Linux terminals)." }, "restoreClipboard": { "type": "boolean", "default": true } }), after_props()), &["text"]) },
     Tool { name: "clipboard_set", title: "Set the clipboard", description: "Put text on the guest's clipboard, replacing what was there. Followed by press_key v + ctrl this pastes long or non-Latin text in one step, much faster than type_text.", schema: || schema(json!({ "text": { "type": "string", "maxLength": 200000 } }), &["text"]) },
     Tool { name: "launch", title: "Open a program, document or URL", description: "Open something the way double-clicking it in Explorer would: a program (full path, or a name on PATH such as notepad.exe), a document, a folder, or a URL (opens in the default browser). args is one string of command-line arguments. pid is null when an already running program took it. It is a gesture: it takes until, see and targets like click, so launch with until { process, fresh: true } returns when the new window is up. A program that asks for elevation raises a UAC prompt on the secure desktop: answer it with vm_key.", schema: || schema(merge(json!({ "path": { "type": "string" }, "args": { "type": "string" }, "cwd": { "type": "string" } }), after_props()), &["path"]) },
     Tool { name: "file_put", title: "Copy a file from the Mac into the guest", description: "Copy one file from this Mac to a path in the guest, through the agent's own connection (faster than vmrun and needs no guest password). Folders on the way are created. An existing file is replaced. The result gives the size measured in the guest.", schema: || schema(json!({ "hostPath": { "type": "string", "description": "Absolute path on the Mac." }, "guestPath": { "type": "string", "description": "Absolute path in the guest, for example C:\\Users\\me\\Desktop\\a.txt." } }), &["hostPath", "guestPath"]) },
@@ -261,7 +262,24 @@ pub fn call(server: &mut Server, name: &str, mut args: Value) -> Res<Output> {
                 if name == "read_text" || name == "scene" {
                     return linux_eyes(server, name, &vm, &args);
                 }
+                // 글자가 나타나기를(사라지기를) 기다리는 조건: 게스트에는 접근성 나무가 없어 영영 맞지 않는다 — 화면의 글자를 읽어 판단한다
+                if name == "wait_for" && args.get("text").is_some() {
+                    return plain(linux_wait_text(server, &vm, &args)?);
+                }
+                if name == "wait_for" && (args.get("window").is_some() || args.get("process").is_some()) {
+                    return Err(Fail::new("unsupported", "On a Linux guest wait_for cannot test window or process: GNOME does not expose other programs' windows. Wait for visible text instead (text, read by OCR), or for the screen to settle (stable true)."));
+                }
                 resolve_host_targets(server, &vm.vmx, &mut args)?;
+                // 손짓의 until.text 도 같은 까닭으로 이 Mac 에서 기다린다: 손짓은 그대로 보내고, 끝난 뒤에 글자를 읽으며 기다린다
+                if let Some(until) = args.get("until").filter(|u| u.get("text").is_some()).cloned() {
+                    if let Some(m) = args.as_object_mut() {
+                        m.remove("until");
+                    }
+                    let op = match name { "hover" => "move", "type_text" => "type", "press_key" => "key", other => other };
+                    let mut result = server.agent_call(&vm.vmx, op, without_vm(args.clone()))?;
+                    result["until"] = linux_wait_text(server, &vm, &until)?;
+                    return plain(result);
+                }
             }
             //#endregion
             let op = match name {
@@ -412,6 +430,11 @@ pub fn call(server: &mut Server, name: &str, mut args: Value) -> Res<Output> {
             }
             // gui 를 말하지 않으면 사용자가 앱에서 정한 시작 방식을 따른다(기본: 창과 함께)
             start_vm(&vm.vmx, args.get("gui").and_then(|v| v.as_bool()).unwrap_or_else(store::start_with_window))
+        }
+        "paste_text" => {
+            let vm = resolve(&args)?;
+            let (r, _) = paste_into_guest(server, &vm.vmx, str_arg(&args, "text")?, args.get("terminal").and_then(|v| v.as_bool()).unwrap_or(false), args.get("restoreClipboard").and_then(|v| v.as_bool()).unwrap_or(true), args.get("settleMs").and_then(|v| v.as_u64()))?;
+            plain(r)
         }
         "vm_show_window" => {
             let vm = resolve(&args)?;
@@ -1323,6 +1346,32 @@ fn install(server: &mut Server, args: &Value) -> Res<Output> {
 }
 //#endregion
 
+//#region 붙여넣기 — 글을 게스트의 클립보드에 넣고 붙여넣기 단축키를 누른 뒤, 클립보드를 되돌린다
+/// (결과, 걸린 ms). 글의 길이와 무관하게 한 번에 들어간다
+pub fn paste_into_guest(server: &mut Server, vmx: &str, text: &str, terminal: bool, restore: bool, settle_ms: Option<u64>) -> Res<(Value, u64)> {
+    let started = std::time::Instant::now();
+    let before = if restore { server.agent_call(vmx, "clipboard_get", json!({})).ok().and_then(|r| r["text"].as_str().map(|s| s.to_string())) } else { None };
+    server.agent_call(vmx, "clipboard_set", json!({ "text": text }))?;
+    std::thread::sleep(Duration::from_millis(60));
+    let mut key = json!({ "key": "v", "modifiers": if terminal { json!(["ctrl", "shift"]) } else { json!(["ctrl"]) } });
+    if let Some(ms) = settle_ms {
+        key["settleMs"] = ms.into();
+    }
+    let pressed = server.agent_call(vmx, "key", key)?;
+    // 붙여 넣는 쪽이 클립보드를 읽어 갈 틈을 준 뒤에 되돌린다
+    let mut restored = Value::Null;
+    if restore {
+        std::thread::sleep(Duration::from_millis(250));
+        restored = match &before {
+            Some(b) => server.agent_call(vmx, "clipboard_set", json!({ "text": b })).is_ok().into(),
+            None => Value::from("nothing to put back (the clipboard held no text)"),
+        };
+    }
+    let ms = started.elapsed().as_millis() as u64;
+    Ok((json!({ "pasted": true, "chars": text.chars().count(), "shortcut": if terminal { "ctrl+shift+v" } else { "ctrl+v" }, "clipboardRestored": restored, "elapsedMs": ms, "after": pressed.get("after").cloned().unwrap_or(Value::Null), "note": "Sent, not confirmed: an app can refuse a paste. Look at the screen." }), ms))
+}
+//#endregion
+
 //#region 리눅스 게스트의 눈 — 화면의 글자를 이 Mac 에서 읽어(Vision) 자리와 함께 낸다
 /// 화면(또는 그 한 구역)을 받아 온다: (base64 그림, 그림 크기, 그 그림이 덮는 화면 구역, 누가 찍었나)
 fn linux_frame(server: &mut Server, vm: &fusion::Vm, region: Option<&Value>) -> Res<(String, (f64, f64), (f64, f64, f64, f64), &'static str)> {
@@ -1414,19 +1463,19 @@ fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) ->
         let (x, y, w, h) = (rx + l.rect.0 * sx, ry + l.rect.1 * sy, l.rect.2 * sx, l.rect.3 * sy);
         let (cx, cy) = ((x + w / 2.0).round() as i64, (y + h / 2.0).round() as i64);
         if name == "scene" {
-            rows.push(json!([rows.len() + 1, "text", l.text, cx, cy]));
+            rows.push(json!([rows.len() + 1, "text", l.text, cx, cy, (l.confidence as f64 * 100.0).round() / 100.0]));
             points.push((cx, cy));
         } else {
-            rows.push(json!([l.text, cx, cy, w.round() as i64, h.round() as i64]));
+            rows.push(json!([l.text, cx, cy, w.round() as i64, h.round() as i64, (l.confidence as f64 * 100.0).round() / 100.0]));
         }
     }
     let elapsed = started.elapsed().as_millis() as u64;
     if name == "read_text" {
         return plain(json!({
             "region": { "x": rx as i64, "y": ry as i64, "w": rw as i64, "h": rh as i64 },
-            "lineColumns": ["text", "x", "y", "w", "h"], "lines": rows, "counts": { "lines": total, "listed": rows.len() },
+            "lineColumns": ["text", "x", "y", "w", "h", "confidence"], "lines": rows, "counts": { "lines": total, "listed": rows.len() },
             "language": languages.join("+"), "readBy": "macOS Vision on this Mac", "pictureFrom": source, "elapsedMs": elapsed,
-            "note": "Read by OCR on the Mac from a picture of the guest screen: letters can be wrong (l/I/1, O/0). x and y are the centre in screen pixels, ready for click.",
+            "note": "Read by OCR on the Mac from a picture of the guest screen: letters can be wrong (l/I/1, O/0), and an icon next to a word is sometimes read as a stray letter in front of it. confidence is the recognizer's own 0 to 1 score for the line: 1.0 lines are usually exact, treat lower ones as doubtful and do not act on a name you matched from a doubtful line without checking the picture. x and y are the centre in screen pixels, ready for click.",
         }));
     }
     // scene: 번호를 기억해 둔다. 새 scene 이 앞의 것을 낡게 한다
@@ -1434,11 +1483,42 @@ fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) ->
     server.host_scenes.insert(vm.vmx.clone(), (id, points));
     plain(json!({
         "scene": id, "window": null, "screen": { "x": rx as i64, "y": ry as i64, "w": rw as i64, "h": rh as i64 },
-        "targetColumns": ["n", "role", "name", "x", "y"], "targets": rows, "counts": { "textLines": total, "listed": rows.len() },
+        "targetColumns": ["n", "role", "name", "x", "y", "confidence"], "targets": rows, "counts": { "textLines": total, "listed": rows.len() },
         "ocr": { "language": languages.join("+"), "readBy": "macOS Vision on this Mac", "pictureFrom": source },
         "elapsedMs": elapsed,
-        "note": "Linux guest: there is no accessibility tree, so every target is a line of visible text read by OCR (role text). Letters can be wrong, positions are measured. Things without text (icons, image buttons, empty fields) are not listed: find those in a screenshot and click by coordinates. The scene goes stale when the screen changes: take a new one after scrolling or opening something.",
+        "note": "Linux guest: there is no accessibility tree, so every target is a line of visible text read by OCR (role text). Letters can be wrong, positions are measured. confidence (0 to 1) is the recognizer's score for the line: before an action that cannot be undone, do not trust a name matched from a line below 1.0 without looking at the picture. Things without text (icons, image buttons, empty fields) are not listed: find those in a screenshot and click by coordinates. The scene goes stale when the screen changes: take a new one after scrolling or opening something.",
     }))
+}
+
+/// Linux 게스트에서 「이 글자가 보일 때까지(gone 이면 안 보일 때까지)」 기다린다. 화면을 받아 이 Mac 에서 글자를 읽으며 본다
+fn linux_wait_text(server: &mut Server, vm: &fusion::Vm, cond: &Value) -> Res<Value> {
+    let started = std::time::Instant::now();
+    let want = cond.get("text").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+    if want.trim().is_empty() {
+        return Err(Fail::new("bad_args", "text must not be empty."));
+    }
+    let gone = cond.get("gone").and_then(|v| v.as_bool()).unwrap_or(false);
+    let timeout = Duration::from_millis(cond.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(10_000).min(120_000));
+    let mut looks = 0;
+    loop {
+        looks += 1;
+        let read = linux_eyes(server, "read_text", vm, &json!({}))?.result;
+        // 한 줄 안에 그 글이 있는가(공백을 뺀 꼴로도 본다 — 글자 읽기는 띄어쓰기를 다르게 내기도 한다)
+        let squeeze = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let hit = read["lines"].as_array().and_then(|rows| rows.iter().find(|r| {
+            let line = r[0].as_str().unwrap_or("").to_lowercase();
+            line.contains(&want) || squeeze(&line).contains(&squeeze(&want))
+        }).cloned());
+        let met = hit.is_some() != gone;
+        if met || started.elapsed() >= timeout {
+            return Ok(json!({
+                "met": met, "waitedMs": started.elapsed().as_millis() as u64, "looks": looks, "by": "OCR on the Mac (Linux guests have no accessibility tree)",
+                "found": hit.map(|r| json!({ "text": r[0], "x": r[1], "y": r[2], "confidence": r[5] })).unwrap_or(Value::Null),
+                "note": if met { Value::Null } else { Value::from("The time ran out. OCR can misread a word, so a text that is on screen can still fail to match: try a shorter, plainer piece of it, or look with screenshot.") },
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// click·hover·scroll·drag 의 target(·toTarget)이 이 Mac 이 만든 scene 의 번호면 좌표로 바꾼다

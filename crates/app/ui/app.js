@@ -333,6 +333,8 @@ window.addEventListener('keydown', (e) => {
   // 기능 키·단축키는 초점을 옮긴 뒤에는 다시 오지 않으므로 여기서 바로 처리한다
   const name = keyName(e);
   if (name) { e.preventDefault(); sendKey(name, mods(e)); }
+  else if (e.metaKey && !e.ctrlKey && !e.altKey && agentView() && e.code === 'KeyV') { /* 방금 초점을 준 입력란의 paste 이벤트가 처리한다 */ }
+  else if (e.metaKey && !e.ctrlKey && !e.altKey && agentView() && (e.code === 'KeyC' || e.code === 'KeyX')) { e.preventDefault(); copyFromGuest(e.code === 'KeyX'); }
   else if ((e.ctrlKey || e.metaKey || e.altKey) && /^(Key[A-Z]|Digit\d)$/.test(e.code)) { e.preventDefault(); sendKey(e.code.replace(/^Key|^Digit/, '').toLowerCase(), mods(e)); }
   else if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && e.keyCode !== 229) { e.preventDefault(); enqueue(agentView() ? 'type' : 'host_type', { text: e.key }); }
 }, true);
@@ -388,12 +390,37 @@ $('viewKeys').addEventListener('keydown', (e) => {
   const name = keyName(e);
   const m = mods(e);
   if (name) { e.preventDefault(); sendKey(name, m); return; }
+  // ⌘V·⌘C·⌘X: Mac 의 클립보드와 잇는다. ⌘V 는 막지 않고 paste 이벤트에서 Mac 에서 복사한 글을 받아 게스트에 붙여 넣는다
+  if (e.metaKey && !e.ctrlKey && !e.altKey && agentView()) {
+    if (e.code === 'KeyV') return;
+    if (e.code === 'KeyC' || e.code === 'KeyX') { e.preventDefault(); copyFromGuest(e.code === 'KeyX'); return; }
+  }
   // 단축키(Ctrl·⌘·Alt 와 글자): 글자가 아니라 키로 보낸다. e.code 를 쓴다 — macOS 의 Option+글자는 다른 문자가 된다
   if ((e.ctrlKey || e.metaKey || e.altKey) && /^(Key[A-Z]|Digit\d)$/.test(e.code)) { e.preventDefault(); sendKey(e.code.replace(/^Key|^Digit/, '').toLowerCase(), m); return; }
   // 일반 글자는 눌린 키에서 바로 보낸다. 실측(2026-11-28): 입력란에 글자가 들어가기를 기다렸더니 keydown 은 오는데 input 이 오지 않는 때가 있었다.
   //   조합 중인 글쇠(한글 등, keyCode 229)는 입력란에 맡기고 조합이 끝나면 보낸다
   if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && e.keyCode !== 229) { e.preventDefault(); enqueue(agentView() ? 'type' : 'host_type', { text: e.key }); }
 });
+//#region Mac ↔ 게스트 복사·붙여넣기
+$('viewKeys').addEventListener('paste', (e) => {
+  if (!controlOn()) return;
+  e.preventDefault();
+  const text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+  if (!agentView()) { if (text) enqueue('host_type', { text }); return; }
+  if (text) enqueue('paste', { text }); else enqueue('key', { key: 'v', modifiers: ['ctrl'] });
+});
+async function copyFromGuest(cut) {
+  const v = currentVm(); if (!v) return;
+  // 잘라내기는 Ctrl+X 를 보낸 뒤 읽는다. 복사는 copy 가 Ctrl+C 를 보내고 읽어 온다
+  let r;
+  if (cut) { await viewSend('key', { key: 'x', modifiers: ['ctrl'] }); await new Promise((ok) => setTimeout(ok, 250)); r = await invoke('viewer_input', { vm: v.vmx, op: 'copy_read', args: {} }); }
+  else r = await viewSend('copy', {});
+  if (r && typeof r.text === 'string') {
+    try { await navigator.clipboard.writeText(r.text); toast(`가상 머신에서 복사한 내용을 Mac 클립보드로 가져왔습니다 (${r.text.length}자).`); }
+    catch (err) { toast('Mac 클립보드에 쓸 수 없습니다.', true); }
+  }
+}
+//#endregion
 function flushText() {
   const t = $('viewKeys').value; if (!t) return;
   $('viewKeys').value = '';
