@@ -112,6 +112,86 @@ pub fn enlarge(p: &Picture, k: usize) -> Picture {
     Picture { w, h, rgb }
 }
 
+//#region 모양 안의 글만 모은 그림 — 색 바탕 칩(알약 모양 배지·단추) 안의 글은 화면째로는 잘 읽히지 않는다
+/// 네모마다 그 안을 잘라 「바탕과 다른 정도」만 남기고(바탕이 무슨 색이든 흰 바탕의 검은 글이 된다), 테두리에 닿은 덩어리(칩의 윤곽)를 지우고,
+/// 키워서 한 장에 바둑판으로 늘어놓는다. 돌려주는 것: 그 그림과, 네모마다 그림 안에서 차지한 칸(x, y, w, h).
+/// 실측(2026-11-29, 금색 칩의 흰 글자 273개): 화면째로 읽으면 2개, 이렇게 모아 읽으면 185칸 가운데 100개 넘게 읽혔다
+pub fn gather_for_reading(p: &Picture, boxes: &[Box4]) -> Option<(Picture, Vec<Box4>)> {
+    let mut cells: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    for b in boxes {
+        // 테두리 한 줄은 뺀다
+        let Some(c) = crop(p, Box4 { x: b.x + 1, y: b.y + 1, w: b.w - 2, h: b.h - 2 }) else {
+            cells.push((0, 0, Vec::new()));
+            continue;
+        };
+        let gray: Vec<i32> = c.rgb.chunks_exact(3).map(|v| (v[0] as i32 * 30 + v[1] as i32 * 59 + v[2] as i32 * 11) / 100).collect();
+        let mut bins = [0u32; 32];
+        for g in &gray {
+            bins[(*g / 8) as usize] += 1;
+        }
+        let bg = bins.iter().enumerate().max_by_key(|(_, n)| **n).map(|(i, _)| i as i32 * 8 + 4).unwrap_or(255);
+        let far = gray.iter().map(|g| (g - bg).abs()).max().unwrap_or(0).max(1);
+        // 0 = 바탕, 255 = 바탕과 가장 다른 점
+        let mut ink: Vec<u8> = gray.iter().map(|g| ((g - bg).abs() * 255 / far) as u8).collect();
+        //#region 가장자리에 닿은 잉크 덩어리를 지운다(칩의 둥근 윤곽·바깥 바탕)
+        let (w, h) = (c.w, c.h);
+        let mut stack: Vec<usize> = Vec::new();
+        for x in 0..w {
+            stack.push(x);
+            stack.push((h - 1) * w + x);
+        }
+        for y in 0..h {
+            stack.push(y * w);
+            stack.push(y * w + w - 1);
+        }
+        while let Some(i) = stack.pop() {
+            if ink[i] < 100 {
+                continue;
+            }
+            ink[i] = 0;
+            let (x, y) = (i % w, i / w);
+            if x > 0 {
+                stack.push(i - 1);
+            }
+            if x + 1 < w {
+                stack.push(i + 1);
+            }
+            if y > 0 {
+                stack.push(i - w);
+            }
+            if y + 1 < h {
+                stack.push(i + w);
+            }
+        }
+        //#endregion
+        // 작은 글자는 더 키운다
+        let k = if h < 26 { 3 } else { 2 };
+        let big = enlarge(&Picture { w, h, rgb: ink.iter().flat_map(|v| [255 - *v, 255 - *v, 255 - *v]).collect() }, k);
+        cells.push((big.w, big.h, big.rgb));
+    }
+    let (cw, ch) = (cells.iter().map(|c| c.0).max()? + 40, cells.iter().map(|c| c.1).max()? + 18);
+    if cw <= 40 {
+        return None;
+    }
+    // 가로세로가 비슷한 그림이 되게 칸 수를 고른다(길쭉한 그림은 잘 읽히지 않았다)
+    let n = cells.len();
+    let cols = (((n * ch) as f64 / cw as f64).sqrt().round() as usize).clamp(1, n);
+    let rows = n.div_ceil(cols);
+    let (w, h) = (cols * cw + 20, rows * ch + 20);
+    let mut rgb = vec![255u8; w * h * 3];
+    let mut places = Vec::with_capacity(n);
+    for (i, (bw, bh, data)) in cells.iter().enumerate() {
+        let (x0, y0) = (20 + (i % cols) * cw, 10 + (i / cols) * ch);
+        for y in 0..*bh {
+            let (from, to) = (y * bw * 3, ((y0 + y) * w + x0) * 3);
+            rgb[to..to + bw * 3].copy_from_slice(&data[from..from + bw * 3]);
+        }
+        places.push(Box4 { x: x0 as i32 - 20, y: y0 as i32 - 9, w: cw as i32, h: ch as i32 });
+    }
+    Some((Picture { w, h, rgb }, places))
+}
+//#endregion
+
 pub fn encode_jpeg(p: &Picture, quality: u8) -> Res<Vec<u8>> {
     let mut out = Vec::new();
     jpeg_encoder::Encoder::new(&mut out, quality).encode(&p.rgb, p.w as u16, p.h as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| Fail::new("picture_failed", e.to_string()))?;
