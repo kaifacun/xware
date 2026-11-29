@@ -1894,7 +1894,7 @@ fn ocr_in_child(data_base64: &str, w: f64, h: f64, languages: &[&str], options: 
     let path = std::env::temp_dir().join(format!("xware-ocr-{}-{}.img", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
     std::fs::write(&path, bytes).map_err(|e| fail(e.to_string()))?;
     let exe = std::env::current_exe().map_err(|e| fail(e.to_string()))?;
-    let out = std::process::Command::new(exe).args(["ocr", "--json", &path.to_string_lossy(), &w.to_string(), &h.to_string(), &languages.join(","), &json!({ "noCorrection": options.no_correction, "customWords": options.custom_words, "find": options.find }).to_string()]).output();
+    let out = std::process::Command::new(exe).args(["ocr", "--json", &path.to_string_lossy(), &w.to_string(), &h.to_string(), &languages.join(","), &json!({ "noCorrection": options.no_correction, "customWords": options.custom_words, "find": options.find, "loose": options.loose }).to_string()]).output();
     let _ = std::fs::remove_file(&path);
     let out = out.map_err(|e| fail(e.to_string()))?;
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| fail(format!("the helper process gave no answer: {e}")))?;

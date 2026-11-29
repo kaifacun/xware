@@ -40,6 +40,10 @@ pub fn read_with(image: &[u8], width: f64, height: f64, languages: &[&str], opti
     use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
 
     let fail = |m: String| Fail::new("ocr_failed", m);
+    //#region 작은 그림은 키워서 읽는다 — 상자는 그림 크기에 대한 비율로 오므로 좌표 계산은 그대로다
+    let bigger = enlarged_for_reading(image, width, height);
+    let image = bigger.as_deref().unwrap_or(image);
+    //#endregion
     unsafe {
         let data = NSData::with_bytes(image);
         let handler = VNImageRequestHandler::initWithData_options(VNImageRequestHandler::alloc(), &data, &NSDictionary::new());
@@ -104,6 +108,27 @@ pub fn read_with(image: &[u8], width: f64, height: f64, languages: &[&str], opti
         out.sort_by(|a, b| (a.rect.1 / 12.0).floor().partial_cmp(&(b.rect.1 / 12.0).floor()).unwrap_or(std::cmp::Ordering::Equal).then(a.rect.0.partial_cmp(&b.rect.0).unwrap_or(std::cmp::Ordering::Equal)));
         Ok(out)
     }
+}
+
+/// 짧은 변이 이보다 작은 그림은 키워서 읽는다
+const SMALL_SIDE: f64 = 160.0;
+
+/// 작은 그림을 키운 JPEG. 키울 필요가 없거나 그림을 풀 수 없으면 None(원래 그림을 그대로 읽는다).
+/// 실측(2026-11-29, 우분투 화면에서 잘라 낸 60x22·60x24 그림의 한글 라벨): 그대로는 0줄, 2배·3배로 키우면 읽혔다.
+/// 둘레에 여백만 두는 것(20px)은 읽히기도 안 읽히기도 했다 — 여백이 아니라 크기가 문제였다
+fn enlarged_for_reading(image: &[u8], width: f64, height: f64) -> Option<Vec<u8>> {
+    let small: f64 = std::env::var("XWARE_TEST_OCR_SMALL_SIDE").ok().and_then(|v| v.parse().ok()).unwrap_or(SMALL_SIDE);
+    let short = width.min(height);
+    if short < 2.0 || short >= small {
+        return None;
+    }
+    let k = ((small / short).ceil() as usize).clamp(2, 4);
+    // 너무 길쭉한 그림을 키워 터무니없이 커지는 것을 막는다
+    if width.max(height) * k as f64 > 8000.0 {
+        return None;
+    }
+    let picture = crate::pixels::decode(image).ok()?;
+    crate::pixels::encode_jpeg(&crate::pixels::enlarge(&picture, k), 95).ok()
 }
 
 /// base64 로 온 그림을 읽는다(에이전트와 호스트 캡처가 그렇게 준다)

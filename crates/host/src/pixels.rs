@@ -85,6 +85,33 @@ pub fn crop(p: &Picture, b: Box4) -> Option<Picture> {
     Some(Picture { w: x1 - x0, h: y1 - y0, rgb })
 }
 
+/// 그림을 k 배로 키운다(이웃 네 점을 섞는다). 작은 그림의 글자를 읽기 전에 쓴다
+pub fn enlarge(p: &Picture, k: usize) -> Picture {
+    if k <= 1 || p.w == 0 || p.h == 0 {
+        return Picture { w: p.w, h: p.h, rgb: p.rgb.clone() };
+    }
+    let (w, h) = (p.w * k, p.h * k);
+    let mut rgb = vec![0u8; w * h * 3];
+    for y in 0..h {
+        // 키운 그림의 점 가운데가 원래 그림의 어디인가
+        let fy = ((y as f32 + 0.5) / k as f32 - 0.5).clamp(0.0, (p.h - 1) as f32);
+        let (y0, ty) = (fy as usize, fy.fract());
+        let y1 = (y0 + 1).min(p.h - 1);
+        for x in 0..w {
+            let fx = ((x as f32 + 0.5) / k as f32 - 0.5).clamp(0.0, (p.w - 1) as f32);
+            let (x0, tx) = (fx as usize, fx.fract());
+            let x1 = (x0 + 1).min(p.w - 1);
+            for c in 0..3 {
+                let at = |xx: usize, yy: usize| p.rgb[(yy * p.w + xx) * 3 + c] as f32;
+                let top = at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx;
+                let bottom = at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx;
+                rgb[(y * w + x) * 3 + c] = (top * (1.0 - ty) + bottom * ty).round() as u8;
+            }
+        }
+    }
+    Picture { w, h, rgb }
+}
+
 pub fn encode_jpeg(p: &Picture, quality: u8) -> Res<Vec<u8>> {
     let mut out = Vec::new();
     jpeg_encoder::Encoder::new(&mut out, quality).encode(&p.rgb, p.w as u16, p.h as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| Fail::new("picture_failed", e.to_string()))?;
