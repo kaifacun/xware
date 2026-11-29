@@ -167,7 +167,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "fill", title: "Fill one or more input fields", description: "Fill form fields in one call: for each field it clicks the field (or moves there with Tab), selects what is in it, and pastes the new text. Use it instead of click + press_key + paste_text per field: a form of ten fields is one call instead of thirty. Each entry of fields names where the field is (x and y, or target with the top-level scene from scene or detect) or, when the field follows the previous one in keyboard order, tab: how many times to press Tab from the previous field instead of clicking. text is what the field should hold afterwards; an empty text clears the field. clear false keeps what is there and pastes at the caret. then presses a key after the field is filled: tab or enter. The text goes in through the clipboard (exact, any language) and the guest clipboard is put back at the end. After each field it reads the field back (select all + copy) and reports per field ok, differs (with what the field holds) or unreadable (a password field, or the focus was not in a text field); verify false skips that and saves about 0.4 s per field. Check the result when you moved with tab, because the number of Tab stops between two fields depends on the buttons and switches between them. It stops at the first field where an input could not be sent and reports how many were filled.", schema: || schema(json!({ "fields": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "target": { "type": "integer" }, "tab": { "type": "integer", "minimum": 1, "maximum": 30, "description": "Reach this field by pressing Tab this many times from the previous one, instead of clicking." }, "text": { "type": "string" }, "clear": { "type": "boolean", "default": true }, "then": { "type": "string", "enum": ["tab", "enter"] } }, "required": ["text"] } }, "scene": { "type": "integer" }, "verify": { "type": "boolean", "default": true, "description": "Read each field back after filling it." }, "stopOnMismatch": { "type": "boolean", "default": false, "description": "Stop at the first field that reads back as differs or unreadable, before its then key and before the next field. Leave it false for forms with a password field or fields that reformat their value." } }), &["fields"]) },
     Tool { name: "paste_text", title: "Paste text", description: "Put text into whatever has keyboard focus by pasting it: the fastest way to enter anything longer than a few words, and exact for Korean and other non-Latin text in any app. One call puts the text on the guest's clipboard, presses the paste shortcut and then puts the previous clipboard text back. It takes a fraction of a second whatever the length (type_text takes tens of milliseconds a character). Use type_text instead when the target reacts to each keystroke (search-as-you-type, games, password fields that refuse pasting) and for short text. terminal true pastes with Ctrl+Shift+V, which Linux terminals need. A newline in the text is pasted as a newline, so in a chat box or a shell it may send or run what you pasted: check where the focus is. Sent, not confirmed: look at the screen.", schema: || schema(merge(json!({ "text": { "type": "string", "maxLength": 200000 }, "terminal": { "type": "boolean", "default": false, "description": "Paste with Ctrl+Shift+V (Linux terminals)." }, "restoreClipboard": { "type": "boolean", "default": true } }), after_props()), &["text"]) },
     Tool { name: "clipboard_set", title: "Set the clipboard", description: "Put text on the guest's clipboard, replacing what was there. Followed by press_key v + ctrl this pastes long or non-Latin text in one step, much faster than type_text.", schema: || schema(json!({ "text": { "type": "string", "maxLength": 200000 } }), &["text"]) },
-    Tool { name: "launch", title: "Open a program, document or URL", description: "Open something the way double-clicking it in Explorer would: a program (full path, or a name on PATH such as notepad.exe), a document, a folder, or a URL (opens in the default browser). args is one string of command-line arguments. pid is null when an already running program took it. It is a gesture: it takes until, see and targets like click, so launch with until { process, fresh: true } returns when the new window is up. A program that asks for elevation raises a UAC prompt on the secure desktop: answer it with vm_key.", schema: || schema(merge(json!({ "path": { "type": "string" }, "args": { "type": "string" }, "cwd": { "type": "string" } }), after_props()), &["path"]) },
+    Tool { name: "launch", title: "Open a program, document or URL", description: "Open something the way double-clicking it in Explorer would: a program (full path, or a name on PATH such as notepad.exe), a document, a folder, or a URL (opens in the default browser). args is one string of command-line arguments. pid is null when an already running program took it. It is a gesture: it takes until, see and targets like click, so launch with until { process, fresh: true } returns when the new window is up. A program that asks for elevation raises a UAC prompt on the secure desktop: answer it with vm_key.", schema: || schema(merge(json!({ "path": { "type": "string" }, "args": { "type": "string", "description": "One line of arguments. Linux: split at spaces as a shell does, with 'single' and \"double\" quotes keeping spaces and a backslash keeping the next character; no variables, wildcards or pipes (for those launch sh with args -c \"...\"). Windows: passed to the program as it is." }, "cwd": { "type": "string" } }), after_props()), &["path"]) },
     Tool { name: "file_put", title: "Copy a file from the Mac into the guest", description: "Copy one file from this Mac to a path in the guest, through the agent's own connection (faster than vmrun and needs no guest password). Folders on the way are created. An existing file is replaced. The result gives the size measured in the guest.", schema: || schema(json!({ "hostPath": { "type": "string", "description": "Absolute path on the Mac." }, "guestPath": { "type": "string", "description": "Absolute path in the guest, for example C:\\Users\\me\\Desktop\\a.txt." } }), &["hostPath", "guestPath"]) },
     Tool { name: "file_get", title: "Copy a file from the guest to the Mac", description: "Copy one file from the guest to a path on this Mac. An existing file on the Mac is replaced.", schema: || schema(json!({ "guestPath": { "type": "string" }, "hostPath": { "type": "string", "description": "Absolute path on the Mac." } }), &["guestPath", "hostPath"]) },
     Tool { name: "file_list", title: "List a folder in the guest", description: "List the entries of a folder in the guest (name and size, or dir), up to 500, or the size of a single file. Reads with the rights of the logged-in user.", schema: || schema(json!({ "path": { "type": "string" } }), &["path"]) },
@@ -1494,8 +1494,7 @@ fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Out
         points.push((px, py));
         *counts.entry(it.kind).or_default() += 1;
     }
-    let id = server.host_scenes.get(&vm.vmx).map(|(n, _)| n + 1).unwrap_or(1_000_001);
-    server.host_scenes.insert(vm.vmx.clone(), (id, points));
+    let id = remember_scene(server, &vm.vmx, points);
     let marks = args.get("marks").and_then(|v| v.as_bool()).unwrap_or(true);
     let mut image = None;
     if marks {
@@ -2006,8 +2005,7 @@ fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) ->
         }));
     }
     // scene: 번호를 기억해 둔다. 새 scene 이 앞의 것을 낡게 한다
-    let id = server.host_scenes.get(&vm.vmx).map(|(n, _)| n + 1).unwrap_or(1_000_001);
-    server.host_scenes.insert(vm.vmx.clone(), (id, points));
+    let id = remember_scene(server, &vm.vmx, points);
     plain(json!({
         "scene": id, "window": null, "screen": { "x": rx as i64, "y": ry as i64, "w": rw as i64, "h": rh as i64 },
         "targetColumns": if verify { json!(["n", "role", "name", "x", "y", "confidence", "agrees"]) } else { json!(["n", "role", "name", "x", "y", "confidence"]) }, "reading": reading_note(exact, verify, expect.len()), "targets": rows, "counts": { "textLines": total, "listed": rows.len() },
@@ -2049,11 +2047,56 @@ fn linux_wait_text(server: &mut Server, vm: &fusion::Vm, cond: &Value) -> Res<Va
     }
 }
 
+//#region 이 Mac 이 만든 scene 을 파일에도 둔다 — 호출마다 새 프로세스인 CLI(`xware-mcp call`)에서도 앞 호출의 번호를 쓸 수 있게
+/// 오래된 scene 은 버린다: 화면이 그동안 바뀌었을 것이다
+const SCENE_KEEP_SECS: u64 = 600;
+
+fn scene_file(vmx: &str) -> std::path::PathBuf {
+    store::vm_dir(vmx).join("scene.json")
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// 파일에 있는 것: (번호, 점들, 만든 때)
+fn stored_scene(vmx: &str) -> Option<(u64, Vec<(i64, i64)>, u64)> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(scene_file(vmx)).ok()?).ok()?;
+    let points = v["points"].as_array()?.iter().filter_map(|p| Some((p[0].as_i64()?, p[1].as_i64()?))).collect();
+    Some((v["id"].as_u64()?, points, v["at"].as_u64().unwrap_or(0)))
+}
+
+/// 새 scene 의 번호를 정하고 기억한다. 번호는 파일의 것보다도 커야 한다 — 새 프로세스가 1_000_001 부터 다시 세면 옛 번호가 다른 점들에 맞아 버린다
+fn remember_scene(server: &mut Server, vmx: &str, points: Vec<(i64, i64)>) -> u64 {
+    let in_memory = server.host_scenes.get(vmx).map(|(n, _)| *n).unwrap_or(0);
+    let on_disk = stored_scene(vmx).map(|(n, _, _)| n).unwrap_or(0);
+    let id = in_memory.max(on_disk).max(1_000_000) + 1;
+    // 다른 프로세스가 읽다 만 파일을 보지 않게: 옆에 쓰고 이름을 바꾼다
+    let path = scene_file(vmx);
+    let tmp = path.with_extension(format!("json.{}", std::process::id()));
+    if store::write_private(&tmp, &json!({ "id": id, "at": now_secs(), "points": points.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>() }).to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+    server.host_scenes.insert(vmx.to_string(), (id, points));
+    id
+}
+
+/// 파일의 scene 이 이 프로세스가 아는 것보다 새것이면(다른 프로세스가 만들었다) 그것을 쓴다
+fn recall_scene(server: &mut Server, vmx: &str) {
+    let Some((id, points, at)) = stored_scene(vmx) else { return };
+    let known = server.host_scenes.get(vmx).map(|(n, _)| *n).unwrap_or(0);
+    if id > known && now_secs().saturating_sub(at) <= SCENE_KEEP_SECS {
+        server.host_scenes.insert(vmx.to_string(), (id, points));
+    }
+}
+//#endregion
+
 /// click·hover·scroll·drag 의 target(·toTarget)이 이 Mac 이 만든 scene 의 번호면 좌표로 바꾼다
 fn resolve_host_targets(server: &mut Server, vmx: &str, args: &mut Value) -> Res<()> {
     for (target, x, y) in [("target", "x", "y"), ("toTarget", "toX", "toY")] {
         let Some(n) = args.get(target).and_then(|v| v.as_u64()) else { continue };
         let scene = args.get("scene").and_then(|v| v.as_u64());
+        recall_scene(server, vmx);
         let Some((id, points)) = server.host_scenes.get(vmx) else {
             return Err(Fail::new("scene_stale", "There is no scene for this guest. Call scene first, then use its target numbers."));
         };

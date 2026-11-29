@@ -506,7 +506,7 @@ pub fn launch(args: LaunchArgs) -> OpResult {
             Some(p) => {
                 let mut c = std::process::Command::new(p);
                 if let Some(a) = &args.args {
-                    c.args(a.split_whitespace());
+                    c.args(split_args(a).map_err(|m| err("bad_args", m))?);
                 }
                 c
             }
@@ -521,6 +521,90 @@ pub fn launch(args: LaunchArgs) -> OpResult {
         }
         let child = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| err(if e.kind() == std::io::ErrorKind::NotFound { "not_found" } else { "launch_failed" }, format!("Could not open {:?}: {e}", args.path)))?;
         Ok(json!({ "launched": args.path, "pid": child.id(), "via": if direct.is_some() { "exec" } else { "xdg-open" } }))
+    }
+}
+
+/// 인자 한 줄을 셸처럼 나눈다: 공백으로 가르되 '…' 와 "…" 안의 공백은 지키고, 따옴표 밖과 "…" 안에서 \\ 는 다음 글자를 그대로 둔다.
+/// 따옴표도 역슬래시도 없는 줄은 공백으로만 나눈 것과 같다. 셸을 거치지 않으므로 $변수·별표·파이프는 풀지 않는다
+pub fn split_args(line: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut started = false;
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                } else {
+                    cur.push(c);
+                }
+            }
+            Some(_) => match c {
+                '"' => quote = None,
+                '\\' => match chars.next() {
+                    Some(n) if n == '"' || n == '\\' => cur.push(n),
+                    Some(n) => {
+                        cur.push('\\');
+                        cur.push(n);
+                    }
+                    None => return Err("args ends with a backslash inside a quote.".into()),
+                },
+                _ => cur.push(c),
+            },
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    started = true;
+                }
+                '\\' => match chars.next() {
+                    Some(n) => {
+                        cur.push(n);
+                        started = true;
+                    }
+                    None => return Err("args ends with a backslash.".into()),
+                },
+                c if c.is_whitespace() => {
+                    if started {
+                        out.push(std::mem::take(&mut cur));
+                        started = false;
+                    }
+                }
+                _ => {
+                    cur.push(c);
+                    started = true;
+                }
+            },
+        }
+    }
+    if let Some(q) = quote {
+        return Err(format!("args has an unclosed {q} quote."));
+    }
+    if started {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::split_args;
+    #[test]
+    fn plain_lines_split_as_before() {
+        for line in ["--power-off", "poweroff", "--new-tab https://example.com/a?b=1&c=2", "  -a   -b  ", ""] {
+            assert_eq!(split_args(line).unwrap(), line.split_whitespace().map(|s| s.to_string()).collect::<Vec<_>>());
+        }
+    }
+    #[test]
+    fn quotes_keep_spaces() {
+        assert_eq!(split_args(r#"-c "echo 'a b' > /tmp/x y.txt" last"#).unwrap(), vec!["-c", "echo 'a b' > /tmp/x y.txt", "last"]);
+        assert_eq!(split_args(r#"'한글 파일.txt' a\ b "q\"q" """#).unwrap(), vec!["한글 파일.txt", "a b", "q\"q", ""]);
+    }
+    #[test]
+    fn unclosed_quote_is_an_error() {
+        assert!(split_args(r#"-c "echo a"#).is_err());
+        assert!(split_args("a\\").is_err());
     }
 }
 
