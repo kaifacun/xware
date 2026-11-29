@@ -266,6 +266,11 @@ impl MutterDesktop {
             }
             held.push(sym);
         }
+        // 누른 조합 키가 앱에 닿을 틈(시험 이음새: XWARE_TEST_HOLD_MS)
+        if !held.is_empty() {
+            let ms = std::env::var("XWARE_TEST_HOLD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         Ok(held)
     }
     fn release(&self, held: Vec<u32>) {

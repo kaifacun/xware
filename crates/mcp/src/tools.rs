@@ -29,7 +29,7 @@ A gesture result tells you what was sent and what changed on screen, not what th
 The guest has one mouse and one keyboard. If another session is driving, a gesture fails with desktop_busy and names that session; looking is always allowed. Call release when you finish so others need not wait out the idle time. \
 WHEN A WINDOW EXPOSES LITTLE OR NOTHING (custom-drawn apps, games, icon-only toolbars, any Linux guest): detect looks at the picture and returns numbered targets for text AND for shapes that look operable (icons, input fields, checkboxes, framed buttons) with a marked picture; it is a guess from outlines, so check the number against the picture. text_locate gives the exact box of a piece of visible text and select_text selects it and proves what got selected. ENTERING TEXT: for more than a few words, and for any Korean or other non-Latin text, use paste_text (instant, exact); use type_text for short text and where each keystroke matters. agent_install plants or updates that agent through vmrun; desktop tools fail with agent_not_installed or agent_not_connected until it has called in. When a window exposes nothing to scene (games, custom-drawn apps), use scene with ocr true or read_text: the visible text comes back with exact coordinates. clipboard_set then ctrl+v pastes long text at once; ctrl+c then clipboard_get reads a selection exactly. launch opens a program, document or URL directly; file_put and file_get move files; record_start records the screen. \
 THE SECURE DESKTOP: a UAC consent prompt, the lock screen and the sign-in screen are outside the agent: it can neither see nor click them, and a gesture that raises one reports that the screen could not be captured. screenshot then returns a picture taken from outside the VM instead. Look at it, then answer with vm_key (alt+y for Yes, alt+n for No on a UAC prompt; there is no mouse there), or vm_login at the sign-in screen after a reboot. Never answer a prompt you have not looked at. \
-LINUX GUESTS (GNOME on Wayland, ARM64): click, hover, scroll, drag, type_text, press_key and launch work as on Windows, and screenshot comes from the agent (fast) with the Mac as a fallback. There is no accessibility tree there, so scene and read_text work differently: X Ware takes a picture of the guest screen and reads its text on the Mac (OCR, Korean and English, about half a second; the very first use after an install or update can take 15 to 20 seconds). scene returns every visible line of text as a numbered target with exact screen coordinates, and click with target and scene presses it, so prefer that to estimating positions from a picture. Each line carries the recognizer's confidence (0 to 1). wait_for text and until text also read the screen by OCR there; wait_for window and process are not available. Things without text (icons, image-only buttons, empty fields) are not in a scene: locate those in a screenshot. clipboard_get and clipboard_set work; type_text enters Korean and other non-Latin text by pasting it (the clipboard is put back), which does not work in a terminal. windows, window_set, observe and recording are not available on Linux. Its agent is installed by typing one command into a terminal (agent_install with desktopShowing true once you have seen the desktop), vm_login types the stored password when you have seen the sign-in screen (atSignInScreen true), and vm_suspend is refused because that guest does not come back from a suspend. Other guest systems have no agent. \
+LINUX GUESTS (GNOME on Wayland, ARM64): click, hover, scroll, drag, type_text, press_key and launch work as on Windows, and screenshot comes from the agent (fast) with the Mac as a fallback. There is no accessibility tree there, so scene and read_text work differently: X Ware takes a picture of the guest screen and reads its text on the Mac (OCR, Korean and English, about half a second; the very first use after an install or update can take 15 to 20 seconds). scene returns every visible line of text as a numbered target with exact screen coordinates, and click with target and scene presses it, so prefer that to estimating positions from a picture. Each line carries the recognizer's confidence (0 to 1). wait_for text and until text also read the screen by OCR there, and a window title given as window is looked for the same way. There is no window list, so until { fresh: true } (or process) on a gesture such as launch is answered by comparing the screen before and after: met means a large part of the screen changed and then held still, and changed is that box. wait_for process is not available. Things without text (icons, image-only buttons, empty fields) are not in a scene: locate those in a screenshot. clipboard_get and clipboard_set work; type_text enters Korean and other non-Latin text by pasting it (the clipboard is put back), which does not work in a terminal. windows, window_set, observe and recording are not available on Linux. Its agent is installed by typing one command into a terminal (agent_install with desktopShowing true once you have seen the desktop), vm_login types the stored password when you have seen the sign-in screen (atSignInScreen true), and vm_suspend is refused because that guest does not come back from a suspend. Other guest systems have no agent. \
 Snapshots are the safety net: snapshot_create before installing or reconfiguring, snapshot_revert to go back. A revert discards everything in the guest since that snapshot, for everyone using that VM, and cannot be undone.";
 
 //#region 인자 스키마 조각
@@ -274,10 +274,41 @@ pub fn call(server: &mut Server, name: &str, mut args: Value) -> Res<Output> {
                 if name == "wait_for" && args.get("text").is_some() {
                     return plain(linux_wait_text(server, &vm, &args)?);
                 }
-                if name == "wait_for" && (args.get("window").is_some() || args.get("process").is_some()) {
-                    return Err(Fail::new("unsupported", "On a Linux guest wait_for cannot test window or process: GNOME does not expose other programs' windows. Wait for visible text instead (text, read by OCR), or for the screen to settle (stable true)."));
+                // 창 제목은 화면에 보이는 글이다: 제목으로 기다리라는 것은 그 글을 읽으며 기다린다
+                if name == "wait_for" && args.get("window").is_some() && args.get("process").is_none() {
+                    let mut cond = args.clone();
+                    cond["text"] = args["window"].clone();
+                    let mut r = linux_wait_text(server, &vm, &cond)?;
+                    r["by"] = "OCR on the Mac: the window title was looked for as visible text (GNOME does not expose the window list)".into();
+                    return plain(r);
+                }
+                if name == "wait_for" && args.get("process").is_some() {
+                    return Err(Fail::new("unsupported", "On a Linux guest wait_for cannot test a process: GNOME does not expose other programs' windows. Wait for visible text instead (text or window, read by OCR), or for the screen to settle (stable true). To wait for a program you start, put until { fresh: true } on the launch itself: that compares the screen before and after."));
                 }
                 resolve_host_targets(server, &vm.vmx, &mut args)?;
+                //#region 손짓의 until 에 fresh·process·window 가 있으면(창 목록이 없어 게스트 안에서는 판단할 수 없다): 손짓 앞뒤의 화면을 견주어 「새 창이 떴다」를 본다
+                if let Some(until) = args.get("until").filter(|u| u.get("text").is_none() && (u.get("fresh").and_then(|v| v.as_bool()) == Some(true) || u.get("process").is_some() || u.get("window").is_some())).cloned() {
+                    if let Some(m) = args.as_object_mut() {
+                        m.remove("until");
+                    }
+                    let before = small_look(server, &vm.vmx).ok();
+                    let op = match name { "hover" => "move", "type_text" => "type", "press_key" => "key", other => other };
+                    let mut result = server.agent_call(&vm.vmx, op, without_vm(args.clone()))?;
+                    result["until"] = match (until.get("window").and_then(|v| v.as_str()), before) {
+                        // 제목을 주었으면 그 글이 보일 때까지
+                        (Some(title), _) => {
+                            let mut cond = until.clone();
+                            cond["text"] = title.into();
+                            let mut r = linux_wait_text(server, &vm, &cond)?;
+                            r["by"] = "OCR on the Mac: the window title was looked for as visible text".into();
+                            r
+                        }
+                        (None, Some(b)) => linux_wait_new_window(server, &vm.vmx, &b, until.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(10_000).min(120_000)),
+                        (None, None) => json!({ "met": null, "note": "The screen could not be captured before the gesture, so there was nothing to compare with. Look with screenshot." }),
+                    };
+                    return plain(result);
+                }
+                //#endregion
                 // 손짓의 until.text 도 같은 까닭으로 이 Mac 에서 기다린다: 손짓은 그대로 보내고, 끝난 뒤에 글자를 읽으며 기다린다
                 if let Some(until) = args.get("until").filter(|u| u.get("text").is_some()).cloned() {
                     if let Some(m) = args.as_object_mut() {
@@ -1734,6 +1765,19 @@ fn select_text(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Value>
     let mut actual = copy(server)?;
     let mut corrections = 0;
     let mut log: Vec<String> = Vec::new();
+    let mut method = "click + shift-click, verified by copying";
+    // Shift+클릭이 아무것도 고르지 못했으면 끌어서 한 번 더 해 본다(실측: Shift 가 클릭에 실리지 않던 Linux 에이전트에서 끌기로는 정확히 골라졌다)
+    if actual.is_empty() {
+        let dragged = server.agent_call(&vmx, "drag", json!({ "x": start_x, "y": y, "toX": end_x, "toY": y, "settleMs": 0 }));
+        if dragged.is_ok() {
+            std::thread::sleep(Duration::from_millis(120));
+            actual = copy(server)?;
+            if !actual.is_empty() {
+                method = "drag from start to end (shift-click selected nothing), verified by copying";
+                log.push("shift-click selected nothing: dragged instead".into());
+            }
+        }
+    }
     // 맞았다 = 글자가 같고(대소문자·안쪽 띄어쓰기는 보지 않는다) 앞뒤에 딸려 온 빈칸이 없다
     let fits = |a: &str| squeeze(a) == want && a.trim() == a;
     // 아무것도 복사되지 않았으면 고를 수 없는 글이다(제목·라벨·버튼) — 자리를 옮겨 가며 더 누르지 않는다
@@ -1779,9 +1823,9 @@ fn select_text(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Value>
         None => server.agent_call(&vmx, "clipboard_set", json!({ "text": "" })).is_ok(),
     };
     let selected = fits(&actual);
-    Ok(json!({ "selected": selected, "expected": query, "actual": actual, "method": "click + shift-click, verified by copying", "corrections": corrections, "correctionLog": log,
+    Ok(json!({ "selected": selected, "expected": query, "actual": actual, "method": method, "corrections": corrections, "correctionLog": log,
         "at": m.json(), "occurrences": found.len(), "clipboardRestored": restored, "elapsedMs": started.elapsed().as_millis() as u64,
-        "note": if selected { Value::from("The selection is in place: the next key acts on it.") } else if actual.is_empty() { Value::from(if found.len() > nth { format!("Nothing could be copied at occurrence {nth}: that text is probably not selectable there (a title, a label, a button). The text appears {} times on screen: try occurrence {}.", found.len(), nth + 1) } else { "Nothing could be copied: the text may not be selectable here, or the app does not copy with Ctrl+C. Look at the screen.".to_string() }) } else { Value::from("The selection does not match what was asked for after the corrections. Look at the screen; do not act on it blindly.") } }))
+        "note": if selected { Value::from("The selection is in place: the next key acts on it.") } else if actual.is_empty() { Value::from(if found.len() > nth { format!("Nothing could be copied at occurrence {nth}: that text is probably not selectable there (a title, a label, a button). The text appears {} times on screen: try occurrence {}.", found.len(), nth + 1) } else { "Nothing could be copied: the text may not be selectable here, or the app does not copy with Ctrl+C. Look at the screen.".to_string() }) } else if found.len() > nth { Value::from(format!("The selection does not match what was asked for after the corrections. The text appears {} times on screen and this occurrence may be one that cannot be selected (a window title repeats the first line of a document): try occurrence {}. Do not act on this selection blindly.", found.len(), nth + 1)) } else { Value::from("The selection does not match what was asked for after the corrections. Look at the screen; do not act on it blindly.") } }))
 }
 //#endregion
 
@@ -2092,6 +2136,91 @@ fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) ->
         "note": "Linux guest: there is no accessibility tree, so every target is a line of visible text read by OCR (role text). Letters can be wrong, positions are measured. confidence is coarse (0.3, 0.5 or 1.0; correct Korean lines often get 0.5 and wrong lines sometimes get 1.0), so it is not a filter for names: use exact, expect and verify (see read_text), and before an action that cannot be undone look at that line with screenshot and a region. Things without text (icons, image buttons, empty fields) are not listed: find those in a screenshot and click by coordinates. The scene goes stale when the screen changes: take a new one after scrolling or opening something.",
     }))
 }
+
+//#region 새 창이 떴는가 — 창 목록이 없는 게스트에서: 손짓 전의 화면과 견주어 넓은 한 구역이 바뀌고 멎었는지를 본다
+/// 견주기용 작은 화면 그림(밝기만): (너비, 높이, 밝기들, 화면 너비 / 그림 너비)
+fn small_look(server: &mut Server, vmx: &str) -> Res<(usize, usize, Vec<u8>, f64)> {
+    let r = server.agent_call(vmx, "screenshot", json!({ "maxWidth": 400, "quality": 70 }))?;
+    let bytes = base64_decode(r["data"].as_str().unwrap_or_default()).ok_or_else(|| Fail::new("capture_failed", "the picture could not be decoded"))?;
+    let p = xware_host::pixels::decode(&bytes)?;
+    let gray = p.rgb.chunks_exact(3).map(|c| ((c[0] as u32 * 30 + c[1] as u32 * 59 + c[2] as u32 * 11) / 100) as u8).collect();
+    let scale = r["region"]["w"].as_f64().unwrap_or(p.w as f64) / (p.w.max(1) as f64);
+    Ok((p.w, p.h, gray, scale))
+}
+
+/// 두 그림에서 달라진 점의 비율(%)과 달라진 곳을 두른 네모(그림 픽셀: x0, y0, x1, y1)
+fn look_diff(a: &(usize, usize, Vec<u8>, f64), b: &(usize, usize, Vec<u8>, f64)) -> (f64, Option<(usize, usize, usize, usize)>) {
+    if a.0 != b.0 || a.1 != b.1 || a.2.len() != b.2.len() {
+        return (100.0, None);
+    }
+    let (w, h) = (a.0, a.1);
+    // JPEG 잡티는 넘긴다
+    let changed: Vec<bool> = a.2.iter().zip(&b.2).map(|(p, q)| (*p as i16 - *q as i16).abs() >= 28).collect();
+    let n = changed.iter().filter(|c| **c).count();
+    // 네모는 가장 많이 바뀐 한 덩어리만 두른다 — 새 창이 뜨면 도크의 아이콘들도 자리를 옮겨, 전부 두르면 화면 끝에서 끝까지가 된다
+    let mut cols = vec![0u32; w];
+    for (i, c) in changed.iter().enumerate() {
+        cols[i % w] += *c as u32;
+    }
+    // 바뀐 세로줄들을, 바뀌지 않은 세로줄이 너비의 3% 넘게 이어지는 데서 끊어 묶는다
+    let gap = (w / 33).max(2);
+    let mut runs: Vec<(usize, usize, u32)> = Vec::new();
+    let mut quiet = gap;
+    for (x, c) in cols.iter().enumerate() {
+        if *c == 0 {
+            quiet += 1;
+            continue;
+        }
+        match runs.last_mut() {
+            Some(r) if quiet < gap => {
+                r.1 = x;
+                r.2 += c;
+            }
+            _ => runs.push((x, x, *c)),
+        }
+        quiet = 0;
+    }
+    let bx = runs.iter().max_by_key(|r| r.2).and_then(|&(x0, x1, _)| {
+        let row_has = |y: usize| (x0..=x1).any(|x| changed[y * w + x]);
+        Some((x0, (0..h).find(|&y| row_has(y))?, x1, (0..h).rev().find(|&y| row_has(y))?))
+    });
+    (n as f64 * 100.0 / a.2.len().max(1) as f64, bx)
+}
+
+/// 손짓 뒤: 화면이 `before` 와 넉넉히 달라지고(새 창 하나만큼) 그 뒤로 멎을 때까지 기다린다
+fn linux_wait_new_window(server: &mut Server, vmx: &str, before: &(usize, usize, Vec<u8>, f64), timeout_ms: u64) -> Value {
+    let started = std::time::Instant::now();
+    // 새 창이라 부를 만한 크기: 바뀐 곳을 두른 네모가 화면의 4% 이상이고 그 안의 점이 화면의 1% 이상 달라졌다
+    let (mut looks, mut last): (u32, Option<(usize, usize, Vec<u8>, f64)>) = (0, None);
+    let mut seen: Option<(f64, (usize, usize, usize, usize))> = None;
+    loop {
+        std::thread::sleep(Duration::from_millis(200));
+        looks += 1;
+        let Ok(now) = small_look(server, vmx) else { continue };
+        let (percent, bx) = look_diff(before, &now);
+        let big = bx.map(|(x0, y0, x1, y1)| ((x1 - x0 + 1) * (y1 - y0 + 1)) as f64 * 100.0 / (now.0 * now.1).max(1) as f64 >= 4.0).unwrap_or(false) && percent >= 1.0;
+        if big {
+            seen = bx.map(|b| (percent, b));
+            // 멎었는가: 바로 앞에 본 것과 같다
+            let still = last.as_ref().map(|l| look_diff(l, &now).0 < 0.2).unwrap_or(false);
+            if still {
+                let (x0, y0, x1, y1) = bx.unwrap_or((0, 0, 0, 0));
+                let k = now.3;
+                return json!({ "met": true, "by": "comparing the screen before and after the gesture (Linux guests have no window list)", "waitedMs": started.elapsed().as_millis() as u64, "looks": looks,
+                    "changedPercent": (percent * 10.0).round() / 10.0,
+                    "changed": { "x": (x0 as f64 * k).round() as i64, "y": (y0 as f64 * k).round() as i64, "w": ((x1 - x0 + 1) as f64 * k).round() as i64, "h": ((y1 - y0 + 1) as f64 * k).round() as i64 },
+                    "note": "A large part of the screen changed and then held still: most likely the new window, inside the changed box. This does not say WHICH program drew it - read the box with read_text or look with screenshot and a region before acting." });
+            }
+        }
+        last = Some(now);
+        if started.elapsed().as_millis() as u64 >= timeout_ms {
+            return json!({ "met": false, "by": "comparing the screen before and after the gesture (Linux guests have no window list)", "waitedMs": started.elapsed().as_millis() as u64, "looks": looks,
+                "changedPercent": seen.map(|s| (s.0 * 10.0).round() / 10.0),
+                "note": if seen.is_some() { "The screen changed but never held still within the time (an animation, a video, a page still loading). Look with screenshot." } else { "Nothing large changed on the screen within the time: the program may not have opened a window, or it opened behind another one. Look with screenshot." } });
+        }
+    }
+}
+//#endregion
 
 /// Linux 게스트에서 「이 글자가 보일 때까지(gone 이면 안 보일 때까지)」 기다린다. 화면을 받아 이 Mac 에서 글자를 읽으며 본다
 fn linux_wait_text(server: &mut Server, vm: &fusion::Vm, cond: &Value) -> Res<Value> {
