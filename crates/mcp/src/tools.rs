@@ -161,7 +161,7 @@ const TOOLS: &[Tool] = &[
     //#region 접근성이 못 닿는 곳과 손 밖의 일
     Tool { name: "read_text", title: "Read text off the screen (OCR)", description: "Read the text visible in a region, a window, or the whole screen with the OCR that ships in Windows, and get each line with the screen coordinates of its centre, ready for click. This is the way into windows that expose nothing through accessibility. With query, only lines containing it come back and x, y point at the matching words themselves. Small areas (under a megapixel) are enlarged before reading. It reads only the languages listed in languages; text in another language comes out wrong or empty. Reading a full 2152x1352 screen takes a few hundred ms.", schema: || schema(json!({ "exact": { "type": "boolean", "default": false, "description": "Linux guests: read the letters as seen, without dictionary correction. Use for names, codes and numbers." }, "expect": { "type": "array", "items": { "type": "string" }, "description": "Linux guests: words likely to appear (for example the names you are looking for); helps the recognizer choose them. Ignored with exact." }, "verify": { "type": "boolean", "default": false, "description": "Linux guests: read twice (with and without dictionary correction) and add agrees to each line." }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "window": { "description": "\"foreground\" or a window handle. Not together with region." }, "loose": { "type": "boolean", "default": false, "description": "Also match text that OCR read with one wrong jamo in a Hangul syllable (measured misreads: 장 as 정, 헌 as 현, 액 as 역). One such syllable is allowed in a word of two or three syllables, two from four syllables on; Latin letters and digits must still be equal. When the text is also on screen exactly as asked, only the exact places are returned. A different word that differs by one jamo matches too (한지호 and 한지혜), so check the text that was actually found before acting on it. The result shows the text as it was actually read." }, "query": { "type": "string" }, "language": { "type": "string", "description": "Recognizer language tag such as ko or en-US, one of languages. Omit for the user's language. One language per read: read Korean text with ko." } }), &[]) },
     Tool { name: "clipboard_get", title: "Read the clipboard", description: "Return the text on the guest's clipboard, or null when it holds no text. Pair it with press_key c + ctrl to read a selection exactly, which is more reliable than reading it off a picture. The clipboard may hold something the user copied: read it when the task needs it.", schema: || schema(json!({}), &[]) },
-    Tool { name: "detect", title: "Find things to press by looking at the picture", description: "An extra pair of eyes for screens that expose nothing: it looks at a picture of the guest screen on the Mac and returns what LOOKS operable, as numbered targets with exact screen coordinates and sizes, plus (with marks, the default) the picture with those numbers drawn on it. It combines two readings: lines of text (OCR, role text) and shapes found by following outlines (kind input, button, checkbox, icon or box). So it also finds what scene cannot name: icon-only buttons, empty input fields, checkboxes, controls in custom-drawn apps, games, remote screens, and any Linux guest. Then act by number: click with target and scene, exactly as with scene. WHEN TO USE IT: when scene (or observe) gives you what you need, use that instead, because those names come from the app itself and are exact; reach for detect when the thing you want has no text or the window exposes nothing. WHAT IT IS NOT: the shapes come from rules about outlines, not from a trained model. Positions and sizes are measured; kind is a guess from the shape (a framed wide rectangle is called input or button, a small square checkbox, a small blob icon) and can be wrong, and things with no visible outline (flat text buttons, borderless fields) are missed. Decorative pictures can show up as icons. So look at the marked picture to see which number sits on the thing you mean before you click. name is the text found inside the shape, empty when there is none (inside an input it is the placeholder or the current value). label, given for input and checkbox, is the nearest short text beside it (left of or above an input, right of a checkbox), paired by position, so check it against the picture; query matches name or label, so query \"email\" with kinds [\"input\"] finds the field labelled Email. region limits the search, kinds keeps only some kinds, query keeps targets whose name contains the words, text false leaves the text lines out and returns shapes only. The scene number it returns goes stale like any other: call it again after the screen changes.", schema: || schema(json!({ "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "kinds": { "type": "array", "items": { "type": "string", "enum": ["text", "input", "button", "checkbox", "icon", "box"] } }, "loose": { "type": "boolean", "default": false, "description": "Also match text that OCR read with one wrong jamo in a Hangul syllable (measured misreads: 장 as 정, 헌 as 현, 액 as 역). One such syllable is allowed in a word of two or three syllables, two from four syllables on; Latin letters and digits must still be equal. When the text is also on screen exactly as asked, only the exact places are returned. A different word that differs by one jamo matches too (한지호 and 한지혜), so check the text that was actually found before acting on it. The result shows the text as it was actually read." }, "query": { "type": "string" }, "text": { "type": "boolean", "default": true, "description": "Include lines of text as targets." }, "marks": { "type": "boolean", "default": true, "description": "Attach the picture with the numbers drawn on it." }, "maxTargets": { "type": "integer", "minimum": 1, "maximum": 400, "default": 120 } }), &[]) },
+    Tool { name: "detect", title: "Find things to press by looking at the picture", description: "An extra pair of eyes for screens that expose nothing: it looks at a picture of the guest screen on the Mac and returns what LOOKS operable, as numbered targets with exact screen coordinates and sizes, plus (with marks, the default) the picture with those numbers drawn on it. It combines two readings: lines of text (OCR, role text) and shapes found by following outlines (kind input, button, checkbox, icon or box). So it also finds what scene cannot name: icon-only buttons, empty input fields, checkboxes, controls in custom-drawn apps, games, remote screens, and any Linux guest. Then act by number: click with target and scene, exactly as with scene. WHEN TO USE IT: when scene (or observe) gives you what you need, use that instead, because those names come from the app itself and are exact; reach for detect when the thing you want has no text or the window exposes nothing. WHAT IT IS NOT: the shapes come from rules about outlines, not from a trained model. Positions and sizes are measured; kind is a guess from the shape (a framed wide rectangle is called input or button, a small square checkbox, a small blob icon) and can be wrong, and things with no visible outline (flat text buttons, borderless fields) are missed. Decorative pictures can show up as icons. So look at the marked picture to see which number sits on the thing you mean before you click. name is the text found inside the shape, empty when there is none (inside an input it is the placeholder or the current value). label, given for input and checkbox, is the nearest short text beside it (left of or above an input, right of a checkbox), paired by position, so check it against the picture; query matches name or label, so query \"email\" with kinds [\"input\"] finds the field labelled Email. region limits the search, kinds keeps only some kinds, query keeps targets whose name contains the words, text false leaves the text lines out and returns shapes only. The scene number it returns goes stale like any other: call it again after the screen changes.", schema: || schema(json!({ "tidy": { "type": "boolean", "default": true, "description": "Remove icons that OCR read as letters from the front and back of names (C Angular becomes Angular, a bullet before a word goes) and split a line that icons divide into separate items. It acts only where a short token stands apart from the name by a gap wider than the spaces in that line. false gives the lines as OCR read them." }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "kinds": { "type": "array", "items": { "type": "string", "enum": ["text", "input", "button", "checkbox", "icon", "box"] } }, "loose": { "type": "boolean", "default": false, "description": "Also match text that OCR read with one wrong jamo in a Hangul syllable (measured misreads: 장 as 정, 헌 as 현, 액 as 역). One such syllable is allowed in a word of two or three syllables, two from four syllables on; Latin letters and digits must still be equal. When the text is also on screen exactly as asked, only the exact places are returned. A different word that differs by one jamo matches too (한지호 and 한지혜), so check the text that was actually found before acting on it. The result shows the text as it was actually read." }, "query": { "type": "string" }, "text": { "type": "boolean", "default": true, "description": "Include lines of text as targets." }, "marks": { "type": "boolean", "default": true, "description": "Attach the picture with the numbers drawn on it." }, "maxTargets": { "type": "integer", "minimum": 1, "maximum": 400, "default": 120 } }), &[]) },
     Tool { name: "text_locate", title: "Find text on screen", description: "Find where a piece of visible text is on the guest screen and get the exact box of just those characters: start (the left edge of the first character) and end (the right edge of the last one) in screen pixels, the box, and the line it was found in. Works in any app and on any guest, because it reads a picture of the screen on the Mac (OCR, Korean and English): it does not need the app to expose anything. Use it before selecting, clicking inside a sentence, or dragging from one word to another. Matching ignores case; give the text as it appears. Several matches come back top to bottom; region narrows the search. OCR can misread, so a text that is on screen can fail to match: try a shorter, plainer piece of it. The boxes come from the recognizer and are close but not pixel-exact.", schema: || schema(json!({ "loose": { "type": "boolean", "default": false, "description": "Also match text that OCR read with one wrong jamo in a Hangul syllable (measured misreads: 장 as 정, 헌 as 현, 액 as 역). One such syllable is allowed in a word of two or three syllables, two from four syllables on; Latin letters and digits must still be equal. When the text is also on screen exactly as asked, only the exact places are returned. A different word that differs by one jamo matches too (한지호 and 한지혜), so check the text that was actually found before acting on it. The result shows the text as it was actually read." }, "query": { "type": "string" }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "exact": { "type": "boolean", "default": false, "description": "Read without dictionary correction (names, codes)." } }), &["query"]) },
     Tool { name: "select_text", title: "Select text on screen", description: "Select a piece of visible text the way a person does and prove what got selected. It finds the text (as text_locate does), clicks at its start, shift-clicks at its end, copies the selection and compares it with what you asked for; when it is off by a character or two it fixes the end with Shift+Left or Shift+Right or re-places the start, up to three times, and then puts the clipboard back. The result carries selected (true only when the copied text equals the query, ignoring case and spacing), expected, actual, method and corrections. The selection is left in place, so the next key acts on it (typing replaces it, Delete removes it, Ctrl+C copies it). occurrence picks which match when the text appears more than once (1 is the first, top to bottom). It needs an app where a click places the caret, Shift+click extends the selection and Ctrl+C copies: editors, documents, plain text on a web page. CAUTION: it CLICKS on the text, so on a link, a button, a tab or a menu item that click activates it (a link navigates away) instead of selecting; use it only on text that is not itself clickable. It does not work in a terminal (Ctrl+C interrupts there) or on text that cannot be selected.", schema: || schema(json!({ "loose": { "type": "boolean", "default": false, "description": "Also match text that OCR read with one wrong jamo in a Hangul syllable (measured misreads: 장 as 정, 헌 as 현, 액 as 역). One such syllable is allowed in a word of two or three syllables, two from four syllables on; Latin letters and digits must still be equal. When the text is also on screen exactly as asked, only the exact places are returned. A different word that differs by one jamo matches too (한지호 and 한지혜), so check the text that was actually found before acting on it. The result shows the text as it was actually read." }, "query": { "type": "string" }, "occurrence": { "type": "integer", "minimum": 1, "default": 1 }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" } }, "required": ["x", "y", "w", "h"] }, "exact": { "type": "boolean", "default": false } }), &["query"]) },
     Tool { name: "fill", title: "Fill one or more input fields", description: "Fill form fields in one call: for each field it clicks the field (or moves there with Tab), selects what is in it, and pastes the new text. Use it instead of click + press_key + paste_text per field: a form of ten fields is one call instead of thirty. Each entry of fields names where the field is (x and y, or target with the top-level scene from scene or detect) or, when the field follows the previous one in keyboard order, tab: how many times to press Tab from the previous field instead of clicking. text is what the field should hold afterwards; an empty text clears the field. clear false keeps what is there and pastes at the caret. then presses a key after the field is filled: tab or enter. The text goes in through the clipboard (exact, any language) and the guest clipboard is put back at the end. After each field it reads the field back (select all + copy) and reports per field ok, differs (with what the field holds) or unreadable (a password field, or the focus was not in a text field); verify false skips that and saves about 0.4 s per field. Check the result when you moved with tab, because the number of Tab stops between two fields depends on the buttons and switches between them. It stops at the first field where an input could not be sent and reports how many were filled.", schema: || schema(json!({ "fields": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "target": { "type": "integer" }, "tab": { "type": "integer", "minimum": 1, "maximum": 30, "description": "Reach this field by pressing Tab this many times from the previous one, instead of clicking." }, "text": { "type": "string" }, "clear": { "type": "boolean", "default": true }, "then": { "type": "string", "enum": ["tab", "enter"] } }, "required": ["text"] } }, "scene": { "type": "integer" }, "verify": { "type": "boolean", "default": true, "description": "Read each field back after filling it." }, "stopOnMismatch": { "type": "boolean", "default": false, "description": "Stop at the first field that reads back as differs or unreadable, before its then key and before the next field. Leave it false for forms with a password field or fields that reformat their value." } }), &["fields"]) },
@@ -1426,13 +1426,56 @@ fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Out
     let bytes = base64_decode(&data).ok_or_else(|| Fail::new("picture_failed", "the picture could not be decoded"))?;
     let mut picture = pixels::decode(&bytes)?;
     let languages = ["ko-KR", "en-US"];
-    let options = xware_host::ocr::Options::default();
-    let lines = match xware_host::ocr::read(&bytes, picture.w as f64, picture.h as f64, &languages) {
+    let options = xware_host::ocr::Options { words: true, ..Default::default() };
+    let mut lines = match xware_host::ocr::read_with(&bytes, picture.w as f64, picture.h as f64, &languages, &options) {
         Ok(l) => l,
         Err(first) => ocr_in_child(&data, picture.w as f64, picture.h as f64, &languages, &options).map_err(|_| first)?,
     };
-    let text_boxes: Vec<Box4> = lines.iter().map(|l| Box4 { x: l.rect.0.round() as i32, y: l.rect.1.round() as i32, w: l.rect.2.round() as i32, h: l.rect.3.round() as i32 }).collect();
-    let shapes = pixels::detect(&picture, &text_boxes);
+    //#region 글줄 다듬기 — 글 옆의 아이콘을 글자로 읽어 이름 앞뒤에 붙인 것을 떼고, 아이콘으로 갈린 줄은 나눈다(떼어 낸 자리의 아이콘은 아래에서 모양으로 잡힌다)
+    let mut icons_dropped = 0usize;
+    if args.get("tidy").and_then(|v| v.as_bool()).unwrap_or(true) {
+        let mut tidied = Vec::with_capacity(lines.len());
+        for l in &lines {
+            for t in xware_host::tidy::tidy(&picture, l) {
+                icons_dropped += t.removed;
+                tidied.push(xware_host::ocr::Line { text: t.text, rect: t.rect, confidence: t.confidence, hits: Vec::new(), words: t.words });
+            }
+        }
+        lines = tidied;
+    }
+    //#endregion
+    let boxes_of = |lines: &[xware_host::ocr::Line]| -> Vec<Box4> { lines.iter().map(|l| Box4 { x: l.rect.0.round() as i32, y: l.rect.1.round() as i32, w: l.rect.2.round() as i32, h: l.rect.3.round() as i32 }).collect() };
+    let mut text_boxes = boxes_of(&lines);
+    let mut shapes = pixels::detect(&picture, &text_boxes);
+    //#region 라벨과 값이 한 줄로 읽힌 것을 가른다 — 글줄이 입력 칸의 왼쪽 테두리를 가로지르면 테두리 밖은 라벨, 안은 값이다
+    //   (실측: 값이 든 칸에서 「이름 홍길동」이 한 줄로 읽혀 칸의 이름이 「이름 홍길동」, 라벨은 빈 채였다)
+    let mut split_any = false;
+    let mut parted: Vec<xware_host::ocr::Line> = Vec::with_capacity(lines.len());
+    for (l, tb) in lines.iter().zip(&text_boxes) {
+        let mid = tb.y + tb.h / 2;
+        let edge = shapes.iter().filter(|s| (s.kind == "input" || s.kind == "button") && mid >= s.rect.y && mid <= s.rect.y + s.rect.h && s.rect.x > tb.x + 6 && s.rect.x < tb.x + tb.w - 6).map(|s| s.rect.x as f64).next();
+        let (Some(edge), true) = (edge, l.words.len() >= 2) else {
+            parted.push(xware_host::ocr::Line { text: l.text.clone(), rect: l.rect, confidence: l.confidence, hits: Vec::new(), words: l.words.clone() });
+            continue;
+        };
+        let (outside, inside): (Vec<_>, Vec<_>) = l.words.iter().cloned().partition(|(r, _)| r.0 + r.2 / 2.0 < edge);
+        if outside.is_empty() || inside.is_empty() {
+            parted.push(xware_host::ocr::Line { text: l.text.clone(), rect: l.rect, confidence: l.confidence, hits: Vec::new(), words: l.words.clone() });
+            continue;
+        }
+        split_any = true;
+        let join = |ws: &[((f64, f64, f64, f64), String)]| ws.iter().map(|w| w.1.as_str()).collect::<Vec<_>>().join(" ");
+        // 테두리에서 몇 픽셀 띄운다(라벨 상자가 칸에 닿지 않게, 값 상자가 칸 안에 들게)
+        parted.push(xware_host::ocr::Line { text: join(&outside), rect: (l.rect.0, l.rect.1, (edge - 4.0 - l.rect.0).max(1.0), l.rect.3), confidence: l.confidence, hits: Vec::new(), words: outside });
+        parted.push(xware_host::ocr::Line { text: join(&inside), rect: (edge + 3.0, l.rect.1, (l.rect.0 + l.rect.2 - edge - 3.0).max(1.0), l.rect.3), confidence: l.confidence, hits: Vec::new(), words: inside });
+    }
+    if split_any {
+        lines = parted;
+        text_boxes = boxes_of(&lines);
+        // 글 상자가 바뀌었으니 모양을 다시 가린다(칸이 글을 품었는지, 글이 왼쪽에 붙었는지가 달라진다)
+        shapes = pixels::detect(&picture, &text_boxes);
+    }
+    //#endregion
     let shapes_ms = started.elapsed().as_millis() as u64;
     //#region 한 목록으로: 모양(안에 든 글을 이름으로) + 글줄(모양 안에 통째로 든 줄은 그 모양이 대신한다)
     struct Item { kind: &'static str, name: String, label: String, b: Box4, score: f64 }
@@ -1444,7 +1487,12 @@ fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Out
             let whole = s.rect.overlap(t) as f64 >= t.area() as f64 * 0.6;
             // 긴 글줄이 이 모양의 절반 넘게를 덮으면 그 글의 일부가 이름이다(어느 낱말인지는 모른다 — 줄 전체를 싣는다)
             let partly = s.kind != "icon" && s.kind != "checkbox" && s.rect.overlap(t) as f64 >= s.rect.area() as f64 * 0.45;
-            if whole || partly {
+            // 아이콘을 글자로 읽은 것뿐인 줄(「☆」「#」「A☆」)은 이름에 넣지 않는다 — 입력 칸 안의 아이콘이 이름 끝에 붙던 것
+            let junk = s.kind != "icon" && lines[i].text.split_whitespace().all(xware_host::tidy::icon_like) && lines[i].text.chars().count() <= 3 && lines[i].text.chars().any(|c| !c.is_alphanumeric());
+            if junk && whole {
+                used[i] = true;
+            }
+            if (whole || partly) && !junk {
                 if !name.is_empty() {
                     name.push(' ');
                 }
@@ -1457,6 +1505,10 @@ fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Out
         }
         items.push(Item { kind: s.kind, name, label: String::new(), b: s.rect, score: (s.score as f64 * 100.0).round() / 100.0 });
     }
+    // 글 없이 다른 모양들을 감싸기만 하는 테두리(아이콘 묶음의 알약 모양 바탕)는 대상이 아니다 — 안의 것들과 같은 자리에 겹쳐 나왔다
+    let wraps: Vec<bool> = items.iter().map(|it| it.kind == "box" && it.name.is_empty() && items.iter().any(|o| o.kind != "box" && it.b.contains(&o.b) && it.b.area() > o.b.area())).collect();
+    let mut keep = wraps.iter().map(|w| !w);
+    items.retain(|_| keep.next().unwrap_or(true));
     //#region 라벨 짝짓기: 입력 칸은 왼쪽·위의 글, 체크박스는 오른쪽(없으면 왼쪽)의 글. 다른 모양이 품은 글은 라벨이 아니다
     let free: Vec<(Box4, &str)> = (0..lines.len()).filter(|&i| !used[i] && lines[i].text.chars().count() <= 48 && lines[i].text.chars().filter(|c| c.is_alphanumeric()).count() >= 2).map(|i| (text_boxes[i], lines[i].text.as_str())).collect();
     for it in items.iter_mut() {
@@ -1481,7 +1533,29 @@ fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Out
     let loose_query = args.get("loose").and_then(|v| v.as_bool()).unwrap_or(false) && !items.iter().any(|it| kinds.as_ref().map(|k| k.iter().any(|x| x == it.kind)).unwrap_or(true) && exact_has(it));
     let total = items.len();
     items.retain(|it| kinds.as_ref().map(|k| k.iter().any(|x| x == it.kind)).unwrap_or(true) && words.iter().all(|w| it.name.to_lowercase().contains(w) || it.label.to_lowercase().contains(w) || (loose_query && (xware_host::fuzzy::contains(&it.name, w).is_some() || xware_host::fuzzy::contains(&it.label, w).is_some()))));
-    items.truncate(max);
+    //#region 다 싣지 못할 때는 값진 것부터 남긴다 — 위에서부터 자르면 도구 모음의 아이콘이 몫을 다 차지해 본문이 하나도 안 실렸다(실측: 230개 중 60개)
+    let cut = items.len() > max;
+    if cut {
+        let worth = |it: &Item| -> u8 {
+            match it.kind {
+                // 글이 있는 것과 채우는 것은 한 무리로 두어 위에서부터 고르게 싣는다
+                "input" | "checkbox" => 3,
+                "button" | "text" if it.name.chars().filter(|c| c.is_alphanumeric()).count() >= 2 => 3,
+                "button" | "icon" | "text" => 2,
+                _ => 1,
+            }
+        };
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        // 같은 값이면 위에서부터(자리 순서가 이미 그렇다)
+        order.sort_by_key(|&i| std::cmp::Reverse(worth(&items[i])));
+        let mut keep = vec![false; items.len()];
+        for &i in order.iter().take(max) {
+            keep[i] = true;
+        }
+        let mut k = keep.iter();
+        items.retain(|_| *k.next().unwrap_or(&false));
+    }
+    //#endregion
     //#endregion
     let (sx, sy) = (rw / iw, rh / ih);
     let mut rows: Vec<Value> = Vec::new();
@@ -1509,7 +1583,8 @@ fn detect_targets(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Out
             "scene": id, "screen": { "x": rx as i64, "y": ry as i64, "w": rw as i64, "h": rh as i64 },
             "image": if marks { json!({ "w": picture.w, "h": picture.h, "screenPxPerImagePx": sx }) } else { Value::Null },
             "targetColumns": ["n", "kind", "name", "x", "y", "w", "h", "score", "label"], "targets": rows,
-            "counts": { "found": total, "listed": rows.len(), "byKind": counts },
+            "counts": { "found": total, "listed": rows.len(), "byKind": counts, "iconGlyphsRemovedFromText": icons_dropped },
+            "truncated": if cut { Value::from("More targets were found than maxTargets allows. Kept first, top to bottom: text, inputs, checkboxes and named buttons; then icons; then boxes (so toolbars full of icons do not crowd out the page). Pass region to look at one part, kinds to pick kinds, query to search, or a larger maxTargets.") } else { Value::Null },
             "pictureFrom": source, "elapsedMs": started.elapsed().as_millis() as u64, "lookMs": shapes_ms,
             "note": "x, y are the centre in screen pixels; w, h the size. text targets were read by OCR (score is the recognizer's coarse confidence). The other kinds were found by following outlines in the picture: position and size are measured, kind is a guess from the shape, and score says how clearly the outline frames it. label (input and checkbox only) is the nearest short text beside it: left of or above an input, right of a checkbox. It is paired by position, so it is a guess; name is the text inside the shape (for an input that is its placeholder or its current value, the picture cannot tell which). Match the number to the thing you mean in the marked picture before clicking. Click with target and scene.",
         }),
@@ -1532,18 +1607,21 @@ fn label_for(kind: &str, b: xware_host::pixels::Box4, texts: &[(xware_host::pixe
         match kind {
             "input" => {
                 let left_gap = (b.x - (t.x + t.w)) as f64;
-                if same_row && left_gap >= -4.0 && left_gap <= line * 10.0 {
+                // 왼쪽 라벨은 칸에 가깝다. 멀리 떨어진 큰 글(로고·제목)은 라벨이 아니다(실측: 검색 칸의 라벨이 왼쪽 로고 글로 잡혔다)
+                let far = if t.h as f64 > b.h as f64 * 0.42 { line * 3.0 } else { line * 8.0 };
+                if same_row && left_gap >= -4.0 && left_gap <= far {
                     offer(&mut best, left_gap.max(0.0), i);
                 }
                 let above_gap = (b.y - (t.y + t.h)) as f64;
-                let starts_near = t.x >= b.x - t.h && t.x <= b.x + b.w / 2;
-                if above_gap >= -2.0 && above_gap <= line * 1.6 && starts_near && t.w as f64 <= b.w as f64 * 1.5 {
+                // 위 라벨은 칸의 왼쪽 끝에서 시작한다(실측: 주소 칸의 라벨이 위에 있는 탭 제목으로 잡혔다)
+                let starts_near = t.x >= b.x - t.h && t.x as f64 <= b.x as f64 + (b.w as f64 * 0.12).max(24.0);
+                if above_gap >= -2.0 && above_gap <= line * 0.9 && starts_near && t.w as f64 <= b.w as f64 * 1.5 {
                     offer(&mut best, above_gap.max(0.0) * 4.0 + 20.0, i);
                 }
             }
             "checkbox" => {
                 let right_gap = (t.x - (b.x + b.w)) as f64;
-                if same_row && right_gap >= -2.0 && right_gap <= line * 3.0 {
+                if same_row && right_gap >= -2.0 && right_gap <= line * 4.5 {
                     offer(&mut best, right_gap.max(0.0), i);
                 }
                 let left_gap = (b.x - (t.x + t.w)) as f64;
@@ -1585,7 +1663,7 @@ fn locate_text(server: &mut Server, vm: &fusion::Vm, query: &str, region: Option
     if iw < 2.0 || ih < 2.0 {
         return Err(Fail::new("capture_failed", "The screen picture is empty (the guest display may be off or locked)."));
     }
-    let options = xware_host::ocr::Options { no_correction: exact, custom_words: Vec::new(), find: Some(query.to_string()), loose };
+    let options = xware_host::ocr::Options { no_correction: exact, custom_words: Vec::new(), find: Some(query.to_string()), loose, words: false };
     let languages = ["ko-KR", "en-US"];
     let lines = match xware_host::ocr::read_base64(&data, iw, ih, &languages, &options) {
         Ok(l) => l,
@@ -1909,7 +1987,7 @@ fn ocr_in_child(data_base64: &str, w: f64, h: f64, languages: &[&str], options: 
     if let Some(code) = v["error"].as_str() {
         return Err(Fail::new(code, v["message"].as_str().unwrap_or("").to_string()));
     }
-    Ok(v["lines"].as_array().map(|a| a.iter().map(|r| xware_host::ocr::Line { text: r[0].as_str().unwrap_or("").to_string(), rect: (r[1].as_f64().unwrap_or(0.0), r[2].as_f64().unwrap_or(0.0), r[3].as_f64().unwrap_or(0.0), r[4].as_f64().unwrap_or(0.0)), confidence: r[5].as_f64().unwrap_or(0.0) as f32, hits: r[6].as_array().map(|h| h.iter().map(|x| ((x[0].as_f64().unwrap_or(0.0), x[1].as_f64().unwrap_or(0.0), x[2].as_f64().unwrap_or(0.0), x[3].as_f64().unwrap_or(0.0)), x[4].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default() }).collect()).unwrap_or_default())
+    Ok(v["lines"].as_array().map(|a| a.iter().map(|r| xware_host::ocr::Line { text: r[0].as_str().unwrap_or("").to_string(), rect: (r[1].as_f64().unwrap_or(0.0), r[2].as_f64().unwrap_or(0.0), r[3].as_f64().unwrap_or(0.0), r[4].as_f64().unwrap_or(0.0)), confidence: r[5].as_f64().unwrap_or(0.0) as f32, hits: r[6].as_array().map(|h| h.iter().map(|x| ((x[0].as_f64().unwrap_or(0.0), x[1].as_f64().unwrap_or(0.0), x[2].as_f64().unwrap_or(0.0), x[3].as_f64().unwrap_or(0.0)), x[4].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default(), words: Vec::new() }).collect()).unwrap_or_default())
 }
 
 fn base64_decode(text: &str) -> Option<Vec<u8>> {
@@ -1946,7 +2024,7 @@ fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) ->
     let exact = args.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
     let verify = args.get("verify").and_then(|v| v.as_bool()).unwrap_or(false);
     let expect: Vec<String> = args.get("expect").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).take(500).collect()).unwrap_or_default();
-    let options = xware_host::ocr::Options { no_correction: exact, custom_words: expect.clone(), find: None, loose: false };
+    let options = xware_host::ocr::Options { no_correction: exact, custom_words: expect.clone(), find: None, loose: false, words: false };
     let read_once = |o: &xware_host::ocr::Options| -> Res<Vec<xware_host::ocr::Line>> {
         match xware_host::ocr::read_base64(&data, iw, ih, &languages, o) {
             Ok(l) => Ok(l),
@@ -1957,7 +2035,7 @@ fn linux_eyes(server: &mut Server, name: &str, vm: &fusion::Vm, args: &Value) ->
     };
     let lines = read_once(&options)?;
     // 다른 방식으로 한 번 더 읽은 것. 같은 자리의 줄이 같은 글이면 「agrees」
-    let second = if verify { Some(read_once(&xware_host::ocr::Options { no_correction: !exact, custom_words: expect.clone(), find: None, loose: false })?) } else { None };
+    let second = if verify { Some(read_once(&xware_host::ocr::Options { no_correction: !exact, custom_words: expect.clone(), find: None, loose: false, words: false })?) } else { None };
     let agrees = |l: &xware_host::ocr::Line| -> Option<bool> {
         let other = second.as_ref()?;
         let (cx, cy) = (l.rect.0 + l.rect.2 / 2.0, l.rect.1 + l.rect.3 / 2.0);

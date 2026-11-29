@@ -12,6 +12,8 @@ pub struct Line {
     pub confidence: f32,
     /// `Options::find` 로 찾은 글이 이 줄에 있으면, 그 글자 구간들의 상자(그림 픽셀: x, y, w, h)와 실제로 맞은 글
     pub hits: Vec<((f64, f64, f64, f64), String)>,
+    /// `Options::words` 를 켰을 때: 공백으로 나눈 낱말마다의 상자(그림 픽셀: x, y, w, h)와 그 낱말. 딱 맞는 상자는 아니다
+    pub words: Vec<((f64, f64, f64, f64), String)>,
 }
 
 /// 읽는 방식. 기본은 언어 교정을 켠다(낱말을 사전에 맞춰 고친다 — 문장에는 이롭고 이름에는 해로울 수 있다)
@@ -25,6 +27,8 @@ pub struct Options {
     pub find: Option<String>,
     /// 찾을 때 자모 하나만 다른 한글 음절을 같은 것으로 본다(글자 읽기의 오독을 봐 준다)
     pub loose: bool,
+    /// 낱말마다의 상자도 낸다(글줄 앞뒤에 붙은 아이콘 글자를 가려내는 데 쓴다)
+    pub words: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -101,7 +105,31 @@ pub fn read_with(image: &[u8], width: f64, height: f64, languages: &[&str], opti
                     }
                 }
                 //#endregion
-                out.push(Line { text, rect: (x, y, w, h), confidence: best.confidence(), hits });
+                //#region 낱말마다의 상자
+                let mut words = Vec::new();
+                if options.words {
+                    let chars: Vec<char> = text.chars().collect();
+                    let mut i = 0;
+                    while i < chars.len() {
+                        if chars[i].is_whitespace() {
+                            i += 1;
+                            continue;
+                        }
+                        let mut j = i;
+                        while j < chars.len() && !chars[j].is_whitespace() {
+                            j += 1;
+                        }
+                        let start16: usize = chars[..i].iter().map(|c| c.len_utf16()).sum();
+                        let len16: usize = chars[i..j].iter().map(|c| c.len_utf16()).sum();
+                        if let Ok(r) = best.boundingBoxForRange_error(objc2_foundation::NSRange::new(start16, len16)) {
+                            let rb = r.boundingBox();
+                            words.push(((rb.origin.x * width, (1.0 - rb.origin.y - rb.size.height) * height, rb.size.width * width, rb.size.height * height), chars[i..j].iter().collect()));
+                        }
+                        i = j;
+                    }
+                }
+                //#endregion
+                out.push(Line { text, rect: (x, y, w, h), confidence: best.confidence(), hits, words });
             }
         }
         // 위에서 아래로, 왼쪽에서 오른쪽으로

@@ -3,6 +3,7 @@ pub mod agent;
 pub mod creds;
 pub mod fusion;
 pub mod fuzzy;
+pub mod tidy;
 pub mod hub;
 pub mod mks;
 pub mod ocr;
