@@ -1688,6 +1688,10 @@ fn label_for(kind: &str, b: xware_host::pixels::Box4, texts: &[(xware_host::pixe
                 if same_row && right_gap >= -2.0 && right_gap <= line * 4.5 {
                     offer(&mut best, right_gap.max(0.0), i);
                 }
+                // 글줄이 체크박스에서 시작한다: 글자 읽기가 네모를 글자로 읽어 줄 앞에 붙인 것이다(실측: 「L 약관에 동의합니다」)
+                if same_row && t.x >= b.x - 4 && t.x <= b.x + b.w && t.x + t.w > b.x + b.w + t.h {
+                    offer(&mut best, 0.0, i);
+                }
                 let left_gap = (b.x - (t.x + t.w)) as f64;
                 if same_row && left_gap >= -2.0 && left_gap <= line * 2.0 {
                     offer(&mut best, left_gap.max(0.0) + line * 3.0, i);
@@ -1696,7 +1700,15 @@ fn label_for(kind: &str, b: xware_host::pixels::Box4, texts: &[(xware_host::pixe
             _ => return None,
         }
     }
-    best.map(|(_, i)| texts[i].1.to_string())
+    best.map(|(_, i)| {
+        let (t, text) = texts[i];
+        // 체크박스를 삼킨 줄이면 맨 앞의 한두 글자(네모를 읽은 것)를 뗀다
+        let swallowed = kind == "checkbox" && t.x <= b.x + b.w;
+        match text.split_once(char::is_whitespace) {
+            Some((first, rest)) if swallowed && xware_host::tidy::icon_like(first) && !rest.trim().is_empty() => rest.trim().to_string(),
+            _ => text.to_string(),
+        }
+    })
 }
 //#endregion
 
@@ -1798,19 +1810,6 @@ fn select_text(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Value>
     let mut actual = copy(server)?;
     let mut corrections = 0;
     let mut log: Vec<String> = Vec::new();
-    let mut method = "click + shift-click, verified by copying";
-    // Shift+클릭이 아무것도 고르지 못했으면 끌어서 한 번 더 해 본다(실측: Shift 가 클릭에 실리지 않던 Linux 에이전트에서 끌기로는 정확히 골라졌다)
-    if actual.is_empty() {
-        let dragged = server.agent_call(&vmx, "drag", json!({ "x": start_x, "y": y, "toX": end_x, "toY": y, "settleMs": 0 }));
-        if dragged.is_ok() {
-            std::thread::sleep(Duration::from_millis(120));
-            actual = copy(server)?;
-            if !actual.is_empty() {
-                method = "drag from start to end (shift-click selected nothing), verified by copying";
-                log.push("shift-click selected nothing: dragged instead".into());
-            }
-        }
-    }
     // 맞았다 = 글자가 같고(대소문자·안쪽 띄어쓰기는 보지 않는다) 앞뒤에 딸려 온 빈칸이 없다
     let fits = |a: &str| squeeze(a) == want && a.trim() == a;
     // 아무것도 복사되지 않았으면 고를 수 없는 글이다(제목·라벨·버튼) — 자리를 옮겨 가며 더 누르지 않는다
@@ -1856,7 +1855,7 @@ fn select_text(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Value>
         None => server.agent_call(&vmx, "clipboard_set", json!({ "text": "" })).is_ok(),
     };
     let selected = fits(&actual);
-    Ok(json!({ "selected": selected, "expected": query, "actual": actual, "method": method, "corrections": corrections, "correctionLog": log,
+    Ok(json!({ "selected": selected, "expected": query, "actual": actual, "method": "click + shift-click, verified by copying", "corrections": corrections, "correctionLog": log,
         "at": m.json(), "occurrences": found.len(), "clipboardRestored": restored, "elapsedMs": started.elapsed().as_millis() as u64,
         "note": if selected { Value::from("The selection is in place: the next key acts on it.") } else if actual.is_empty() { Value::from(if found.len() > nth { format!("Nothing could be copied at occurrence {nth}: that text is probably not selectable there (a title, a label, a button). The text appears {} times on screen: try occurrence {}.", found.len(), nth + 1) } else { "Nothing could be copied: the text may not be selectable here, or the app does not copy with Ctrl+C. Look at the screen.".to_string() }) } else if found.len() > nth { Value::from(format!("The selection does not match what was asked for after the corrections. The text appears {} times on screen and this occurrence may be one that cannot be selected (a window title repeats the first line of a document): try occurrence {}. Do not act on this selection blindly.", found.len(), nth + 1)) } else { Value::from("The selection does not match what was asked for after the corrections. Look at the screen; do not act on it blindly.") } }))
 }
@@ -1971,11 +1970,14 @@ fn fill_fields(server: &mut Server, vm: &fusion::Vm, args: &Value) -> Res<Value>
                 };
                 let bad = row[1] != "ok";
                 checks.push(row);
+                // 선택을 풀어 캐럿을 끝에 둔다(되읽기 전과 같은 상태). 맞게 든 칸에서만 — 포커스가 칸 밖이면 Ctrl+End 가 페이지를 맨 아래로 굴려 뒤 칸의 좌표가 어긋난다
+                if !bad {
+                    server.agent_call(&vmx, "key", json!({ "key": "end", "modifiers": ["ctrl"], "settleMs": quick, "maxWaitMs": 300 }))?;
+                }
                 if bad && stop_on_mismatch {
                     return Err(Fail::new("field_mismatch", "The field does not hold the text asked for (see checks). Stopped before the next field because stopOnMismatch is true."));
                 }
-                // 선택을 풀어 캐럿을 끝에 둔다(되읽기 전과 같은 상태)
-                server.agent_call(&vmx, "key", json!({ "key": "end", "modifiers": ["ctrl"], "settleMs": quick, "maxWaitMs": 300 }))?;
+
             }
             //#endregion
             if let Some(k) = f.get("then").and_then(|v| v.as_str()) {
@@ -2057,14 +2059,14 @@ fn ocr_in_child(data_base64: &str, w: f64, h: f64, languages: &[&str], options: 
     let path = std::env::temp_dir().join(format!("xware-ocr-{}-{}.img", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
     std::fs::write(&path, bytes).map_err(|e| fail(e.to_string()))?;
     let exe = std::env::current_exe().map_err(|e| fail(e.to_string()))?;
-    let out = std::process::Command::new(exe).args(["ocr", "--json", &path.to_string_lossy(), &w.to_string(), &h.to_string(), &languages.join(","), &json!({ "noCorrection": options.no_correction, "customWords": options.custom_words, "find": options.find, "loose": options.loose }).to_string()]).output();
+    let out = std::process::Command::new(exe).args(["ocr", "--json", &path.to_string_lossy(), &w.to_string(), &h.to_string(), &languages.join(","), &json!({ "noCorrection": options.no_correction, "customWords": options.custom_words, "find": options.find, "loose": options.loose, "words": options.words }).to_string()]).output();
     let _ = std::fs::remove_file(&path);
     let out = out.map_err(|e| fail(e.to_string()))?;
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| fail(format!("the helper process gave no answer: {e}")))?;
     if let Some(code) = v["error"].as_str() {
         return Err(Fail::new(code, v["message"].as_str().unwrap_or("").to_string()));
     }
-    Ok(v["lines"].as_array().map(|a| a.iter().map(|r| xware_host::ocr::Line { text: r[0].as_str().unwrap_or("").to_string(), rect: (r[1].as_f64().unwrap_or(0.0), r[2].as_f64().unwrap_or(0.0), r[3].as_f64().unwrap_or(0.0), r[4].as_f64().unwrap_or(0.0)), confidence: r[5].as_f64().unwrap_or(0.0) as f32, hits: r[6].as_array().map(|h| h.iter().map(|x| ((x[0].as_f64().unwrap_or(0.0), x[1].as_f64().unwrap_or(0.0), x[2].as_f64().unwrap_or(0.0), x[3].as_f64().unwrap_or(0.0)), x[4].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default(), words: Vec::new() }).collect()).unwrap_or_default())
+    Ok(v["lines"].as_array().map(|a| a.iter().map(|r| xware_host::ocr::Line { text: r[0].as_str().unwrap_or("").to_string(), rect: (r[1].as_f64().unwrap_or(0.0), r[2].as_f64().unwrap_or(0.0), r[3].as_f64().unwrap_or(0.0), r[4].as_f64().unwrap_or(0.0)), confidence: r[5].as_f64().unwrap_or(0.0) as f32, hits: r[6].as_array().map(|h| h.iter().map(|x| ((x[0].as_f64().unwrap_or(0.0), x[1].as_f64().unwrap_or(0.0), x[2].as_f64().unwrap_or(0.0), x[3].as_f64().unwrap_or(0.0)), x[4].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default(), words: r[7].as_array().map(|h| h.iter().map(|x| ((x[0].as_f64().unwrap_or(0.0), x[1].as_f64().unwrap_or(0.0), x[2].as_f64().unwrap_or(0.0), x[3].as_f64().unwrap_or(0.0)), x[4].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default() }).collect()).unwrap_or_default())
 }
 
 fn base64_decode(text: &str) -> Option<Vec<u8>> {
@@ -2229,7 +2231,13 @@ fn linux_wait_new_window(server: &mut Server, vmx: &str, before: &(usize, usize,
     loop {
         std::thread::sleep(Duration::from_millis(200));
         looks += 1;
-        let Ok(now) = small_look(server, vmx) else { continue };
+        let Ok(now) = small_look(server, vmx) else {
+            // 화면을 못 받아도 시한은 지킨다
+            if started.elapsed().as_millis() as u64 >= timeout_ms {
+                return json!({ "met": null, "by": "comparing the screen before and after the gesture", "waitedMs": started.elapsed().as_millis() as u64, "looks": looks, "note": "The screen could not be captured while waiting. Look with screenshot." });
+            }
+            continue;
+        };
         let (percent, bx) = look_diff(before, &now);
         let big = bx.map(|(x0, y0, x1, y1)| ((x1 - x0 + 1) * (y1 - y0 + 1)) as f64 * 100.0 / (now.0 * now.1).max(1) as f64 >= 4.0).unwrap_or(false) && percent >= 1.0;
         if big {

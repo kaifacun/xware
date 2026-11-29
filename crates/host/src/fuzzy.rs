@@ -43,10 +43,12 @@ pub fn find_from(hay: &[char], needle: &[char], from: usize) -> Option<(usize, u
     if n == 0 || hay.len() < n {
         return None;
     }
-    let allowed = match n {
-        1 => 0,
+    // 봐 주는 수는 찾는 글의 **한글 음절 수**로 정한다(빈칸·숫자·영문은 세지 않는다 — 「새 성도」는 세 음절이지 네 글자가 아니다)
+    let syllables = needle.iter().filter(|c| jamo(**c).is_some()).count() as u32;
+    let allowed = match syllables {
+        0 | 1 => 0,
         2 | 3 => 1,
-        _ => ((n as u32) / 3).max(2),
+        s => (s / 3).max(2),
     };
     let mut i = from;
     while i + n <= hay.len() {
@@ -67,7 +69,7 @@ pub fn find_from(hay: &[char], needle: &[char], from: usize) -> Option<(usize, u
                 }
             }
         }
-        if ok && (diffs as usize) < n {
+        if ok && (diffs == 0 || diffs < syllables) {
             return Some((i, n, diffs));
         }
         i += 1;
@@ -104,8 +106,14 @@ mod tests {
         for (read, want) in [("설교현금", "선교헌금"), ("검사현금 500", "감사헌금"), ("새벽기도희 (MMM)", "새벽기도회")] {
             assert!(contains(read, want).is_some(), "{read} should match {want}");
         }
-        // 세 음절은 여전히 하나까지
+        // 세 음절은 여전히 하나까지 — 빈칸·숫자가 섞여 글자 수가 늘어도 그렇다
         assert!(contains("정헌수", "장현수").is_none());
+        let chars = |s: &str| s.chars().collect::<Vec<char>>();
+        assert!(find_from(&chars("세 싱도 등록"), &chars("새 성도"), 0).is_none());
+        assert!(find_from(&chars("정르 12"), &chars("장로 12"), 0).is_none());
+        assert!(find_from(&chars("정로 12"), &chars("장로 12"), 0).is_some());
+        // 한글 한 음절은 느슨하게 보지 않는다
+        assert!(find_from(&chars("정 1"), &chars("장 1"), 0).is_none());
     }
     /// 실제로 쓴 명단들(2026-11-29 의 교회 관리 콘솔 작업) 안에서 서로 다른 두 항목이 「거의 같다」로 걸리면 안 된다 —
     /// 느슨하게 넓힌 조건이 엉뚱한 것을 고른 적이 있다(「새 성도로 등록」)

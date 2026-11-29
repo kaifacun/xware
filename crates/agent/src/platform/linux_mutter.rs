@@ -266,10 +266,14 @@ impl MutterDesktop {
             }
             held.push(sym);
         }
-        // 누른 조합 키가 앱에 닿을 틈(시험 이음새: XWARE_TEST_HOLD_MS)
+        Ok(held)
+    }
+    /// 마우스 손짓 앞에서 쓴다: 조합 키를 누르고, 그것이 앱에 닿을 틈을 둔다.
+    /// (실측: 틈 없이 곧바로 단추를 누르면 Shift+클릭이 그냥 클릭이 되어 select_text 가 늘 빈 선택이었다. 키 조합(Ctrl+C 등)에는 이 틈이 필요 없다)
+    fn hold_for_pointer(&self, modifiers: &[String]) -> Result<Vec<u32>, OpError> {
+        let held = self.hold(modifiers)?;
         if !held.is_empty() {
-            let ms = std::env::var("XWARE_TEST_HOLD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
-            std::thread::sleep(Duration::from_millis(ms));
+            std::thread::sleep(Duration::from_millis(60));
         }
         Ok(held)
     }
@@ -502,7 +506,7 @@ impl Desktop for MutterDesktop {
     fn click(&self, args: ClickArgs) -> OpResult {
         self.aim(args.x, args.y)?;
         std::thread::sleep(Duration::from_millis(40));
-        let held = self.hold(&args.modifiers)?;
+        let held = self.hold_for_pointer(&args.modifiers)?;
         let count = args.count.unwrap_or(1).clamp(1, 3);
         let mut r = Ok(());
         for _ in 0..count {
@@ -543,7 +547,7 @@ impl Desktop for MutterDesktop {
         let started = Instant::now();
         self.aim(args.x, args.y)?;
         std::thread::sleep(Duration::from_millis(40));
-        let held = self.hold(&args.modifiers)?;
+        let held = self.hold_for_pointer(&args.modifiers)?;
         if let Err(e) = self.button(args.button, true) {
             self.release(held);
             return Err(e);
